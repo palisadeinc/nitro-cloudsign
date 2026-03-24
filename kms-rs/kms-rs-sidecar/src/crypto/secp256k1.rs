@@ -4,7 +4,7 @@
 //! using the public key returned by `GenerateKey`, avoiding an HSM round-trip
 //! for verification-only operations.
 
-use k256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+use k256::ecdsa::{Signature, VerifyingKey};
 use k256::pkcs8::DecodePublicKey;
 
 use crate::backends::KmsError;
@@ -16,6 +16,14 @@ use crate::backends::KmsError;
 /// `signature_der` must be a DER-encoded ECDSA (r, s) signature.
 ///
 /// Returns `Ok(true)` on valid signature, `Ok(false)` on invalid, `Err` on malformed input.
+///
+/// Exposed for the CloudHSM backend's software-path verify fallback and for
+/// integration tests. Not called from the SoftHSM2 backend because SoftHSM2
+/// supports CKM_ECDSA directly.
+// Dead code allowed: this is a public API function used by integration tests and
+// by the CloudHSM verify fallback path in production; removing it would break
+// callers outside this crate.
+#[allow(dead_code)]
 pub fn verify_ecdsa(
     public_key_der: &[u8],
     message_hash: &[u8],

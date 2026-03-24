@@ -10,6 +10,9 @@ use std::pin::Pin;
 use thiserror::Error;
 
 pub mod aws_cloudhsm;
+// MockBackend is only used in unit tests and integration tests; the module is
+// compiled for tests only so the binary does not carry unused test infrastructure.
+#[cfg(test)]
 pub mod mock;
 pub mod securosys;
 pub mod soft_hsm;
@@ -17,6 +20,10 @@ pub mod thales_luna;
 
 /// KmsError is the structured error type returned by all backend operations.
 /// It maps to the proto KmsError message attached to gRPC status details.
+/// Some variants are constructed only by specific backends (e.g. CloudHSM, Luna)
+/// or by the ceremony coordinator; they are part of the public API contract and
+/// must not be removed to satisfy dead_code lint.
+#[allow(dead_code)]
 #[derive(Debug, Error, Clone)]
 pub enum KmsError {
     #[error("key not found: {0}")]
@@ -76,6 +83,11 @@ pub trait HsmBackend: Send + Sync {
         message_hash: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, KmsError>> + Send + 'a>>;
 
+    // Verify takes more arguments than the default clippy limit because the gRPC
+    // contract requires vault_id, key_id, handle bytes (2), curve, hash, and sig
+    // to be passed together — grouping them into a struct would hide the protocol
+    // contract at every call site.
+    #[allow(clippy::too_many_arguments)]
     fn verify<'a>(
         &'a self,
         vault_id: &'a str,

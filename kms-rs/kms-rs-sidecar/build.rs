@@ -9,12 +9,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Set KMS_PROTO_ROOT=/path/to/proto/src to override.
     let proto_root = std::env::var("KMS_PROTO_ROOT").unwrap_or_else(|_| {
         // Try the feat/004 worktree path first (development environment).
-        let worktree_path = "../../../../proto-wt-004-hsm/src";
+        // Path is relative to the crate manifest directory (kms-rs-sidecar/), so
+        // 3 levels up reaches /build/ and the proto worktree sibling.
+        let worktree_path = "../../../proto-wt-004-hsm/src";
         if std::path::Path::new(&format!("{worktree_path}/kms/v1/kms.proto")).exists() {
             worktree_path.to_string()
         } else {
             // Fall back to the canonical path once kms protos are merged to main.
-            "../../../../palisade/proto/src".to_string()
+            "../../../palisade/proto/src".to_string()
         }
     });
 

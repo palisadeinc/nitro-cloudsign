@@ -56,13 +56,14 @@ impl KmsService for KmsServer {
 
         match self.backend.generate_key(&req.vault_id, &req.key_id, curve, &req.label_prefix).await {
             Ok(out) => {
-                let audit_id = audit::emit_success("GenerateKey", &req.vault_id, &req.key_id);
+                // audit_id is emitted to stdout for log scraping; GenerateKeyResponse
+                // does not carry it in the proto contract (callers use SignResponse/DestroyKeyResponse
+                // for audit correlation, not GenerateKeyResponse).
+                let _audit_id = audit::emit_success("GenerateKey", &req.vault_id, &req.key_id);
                 Ok(Response::new(GenerateKeyResponse {
                     key_handle_encrypted: out.key_handle_encrypted,
                     key_handle_nonce: out.key_handle_nonce,
                     public_key_der: out.public_key_der,
-                    // audit_id is not in GenerateKeyResponse per proto — emitted to stdout only
-                    ..Default::default()
                 }))
             }
             Err(e) => {
@@ -279,6 +280,10 @@ impl KmsService for KmsServer {
 
 // --- Conversion helpers ---
 
+// tonic::Status is large (>176 bytes) — clippy result_large_err is suppressed here
+// because proto_curve_to_backend is a local conversion helper and not a public API;
+// boxing Status would add unnecessary allocation in a hot path without benefit.
+#[allow(clippy::result_large_err)]
 fn proto_curve_to_backend(curve_type_i32: i32) -> Result<CurveType, Status> {
     match proto::CurveType::try_from(curve_type_i32) {
         Ok(proto::CurveType::Secp256k1) => Ok(CurveType::Secp256k1),

@@ -52,6 +52,11 @@ pub struct SidecarConfig {
 
     // Thales Luna-specific configuration
     pub luna_server_addr: Option<String>,
+    // Stored for future use when the LunaBackend stub is promoted to a full
+    // PKCS#11 implementation. The full backend will load the certificate from
+    // secrets manager using this reference. Suppressing dead_code here is
+    // preferable to removing the field which would break the config contract.
+    #[allow(dead_code)]
     pub luna_client_cert_ref: Option<String>,
 
     // Securosys BlockSafe-specific configuration
@@ -100,6 +105,13 @@ impl SidecarConfig {
 
         // Validate required SoftHSM2 fields when that backend is selected.
         if hsm_type == HsmType::SoftHsm2 {
+            // Production guard: SoftHSM2 stores key material in a local file
+            // and provides no hardware security boundary. This warning fires at
+            // every startup so operators cannot silently deploy it to production.
+            tracing::warn!(
+                "SECURITY WARNING: SoftHSM2 backend selected. SoftHSM2 stores key material \
+                 in a local file. This backend MUST NOT be used in production."
+            );
             if softhsm2_lib_path.is_none() {
                 return Err(ConfigError::MissingSoftHsmLib);
             }
