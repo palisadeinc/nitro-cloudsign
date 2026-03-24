@@ -1,30 +1,29 @@
 package handlers
 
-// attestation_handler.go — serves POST /v1/attest (Phase 5 US2).
+// attestation_handler.go — serves GET /v1/attest (Phase 5 US2).
 //
-// Request:  JSON {"nonce":"<64-hex-chars>"}  (32 bytes = 64 hex chars)
+// Request:  GET /v1/attest?nonce=<64-hex-chars>   (32 bytes = 64 lowercase hex chars)
 // Response: raw CBOR COSE_Sign1 attestation document bytes
 //           Content-Type: application/cbor
 //           X-Attestation-Cached: true|false
 //
 // Error responses:
 //
-//	400 Bad Request — nonce missing, wrong length, or not valid hex
+//	400 Bad Request — nonce missing, wrong length, or not valid lowercase hex
 //	403 Forbidden   — enclave is in debug mode (ErrEnclaveDebugMode)
-//	500 Internal    — NSM call failed
+//	500 Internal    — NSM call failed (ErrNSMUnavailable)
 
 import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/palisadeinc/nitro-cloudsign/servitor/attestation"
 	log "github.com/sirupsen/logrus"
 )
 
-// AttestationHandler serves POST /v1/attest.
+// AttestationHandler serves GET /v1/attest.
 type AttestationHandler struct {
 	cache *attestation.AttestationCache
 }
@@ -34,61 +33,52 @@ func NewAttestationHandler(cache *attestation.AttestationCache) *AttestationHand
 	return &AttestationHandler{cache: cache}
 }
 
-// attestRequest is the JSON body for POST /v1/attest.
-type attestRequest struct {
-	Nonce string `json:"nonce"` // 64 hex chars = 32 bytes
+// writeJSONError writes a JSON error body with the given HTTP status.
+func writeJSONError(w http.ResponseWriter, status int, key string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	body, _ := json.Marshal(map[string]string{"error": key})
+	_, _ = w.Write(body)
 }
 
-// Handler is the http.HandlerFunc for POST /v1/attest.
+// Handler is the http.HandlerFunc for GET /v1/attest.
+//
+// The nonce is supplied as a query parameter: ?nonce=<64 lowercase hex chars>.
+// This matches the contract in http-attestation.md (GET, not POST).
 func (h *AttestationHandler) Handler(w http.ResponseWriter, r *http.Request) {
-	defer func() {
-		if err := r.Body.Close(); err != nil {
-			log.WithError(err).Warn("attestation: close request body")
-		}
-	}()
-
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 512))
+	nonceHex := r.URL.Query().Get("nonce")
+	if nonceHex == "" {
+		writeJSONError(w, http.StatusBadRequest, "MISSING_NONCE")
+		return
+	}
+
+	// Exactly 64 lowercase hex characters required (32 bytes).
+	if len(nonceHex) != 64 {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_NONCE")
+		return
+	}
+
+	nonce, err := hex.DecodeString(nonceHex)
 	if err != nil {
-		http.Error(w, "failed to read request body", http.StatusBadRequest)
+		// hex.DecodeString fails on non-hex or uppercase chars.
+		writeJSONError(w, http.StatusBadRequest, "INVALID_NONCE")
 		return
 	}
-
-	var req attestRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
-		return
-	}
-
-	if req.Nonce == "" {
-		http.Error(w, `{"error":"nonce is required"}`, http.StatusBadRequest)
-		return
-	}
-
-	nonce, err := hex.DecodeString(req.Nonce)
-	if err != nil {
-		http.Error(w, `{"error":"nonce must be hex-encoded"}`, http.StatusBadRequest)
-		return
-	}
-	if len(nonce) != 32 {
-		http.Error(w, `{"error":"nonce must be exactly 32 bytes (64 hex chars)"}`, http.StatusBadRequest)
-		return
-	}
+	// len(nonce) == 32 is guaranteed by the len(nonceHex)==64 check above.
 
 	doc, cached, err := h.cache.Get(r.Context(), nonce)
 	if err != nil {
 		if errors.Is(err, attestation.ErrEnclaveDebugMode) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"attestation_unavailable":"enclave_debug_mode"}`))
+			writeJSONError(w, http.StatusForbidden, "ENCLAVE_DEBUG_MODE")
 			return
 		}
 		log.WithError(err).Error("attestation: cache.Get failed")
-		http.Error(w, "attestation document unavailable", http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "NSM_UNAVAILABLE")
 		return
 	}
 
