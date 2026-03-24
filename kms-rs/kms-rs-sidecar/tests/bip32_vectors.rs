@@ -4,7 +4,7 @@
 //!
 //! These tests verify that the HMAC-SHA512 derivation and scalar arithmetic
 //! in crypto::bip32 produce the exact expected values for all published vectors.
-//! All six official test vectors are covered.
+//! All four official test vectors (TV1–TV4) and all their derivation paths are covered.
 //!
 //! Run with: cargo test --test bip32_vectors
 
@@ -154,6 +154,186 @@ fn tv2_chain_m_0() {
         "f0909affaa7ee7abe5dd4e100598d4dc53cd709d5a5c2cac40e7412f232f7c9c",
         "02fc9e5af0ac8d9b3cecfe2a888e2117ba3d089d8585886c9c826b6b22a98d12ea",
         "tv2/m/0",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test Vector 2 (continued) — chains 3–6
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tv2_chain_m_0_2147483647h() {
+    let seed = hex::decode(
+        "fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a2\
+         9f9c999693908d8a8784817e7b7875726f6c696663605d5a5754514e4b484542",
+    )
+    .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    let child = m.derive_child(n(0)).unwrap().derive_child(h(2147483647)).unwrap();
+    assert_key_and_chain(
+        &child,
+        "877c779ad9687164e9c2f4f0f4ff0340814392330693ce95a58fe18fd52e6e93",
+        "be17a268474a6bb9c61e1d720cf6215e2a88c5406c4aee7b38547f585c9a37d9",
+        "03c01e7425647bdefa82b12d9bad5e3e6865bee0502694b94ca58b666abc0a5c3b",
+        "tv2/m/0/2147483647H",
+    );
+}
+
+#[test]
+fn tv2_chain_m_0_2147483647h_1() {
+    let seed = hex::decode(
+        "fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a2\
+         9f9c999693908d8a8784817e7b7875726f6c696663605d5a5754514e4b484542",
+    )
+    .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    let child = m
+        .derive_child(n(0)).unwrap()
+        .derive_child(h(2147483647)).unwrap()
+        .derive_child(n(1)).unwrap();
+    assert_key_and_chain(
+        &child,
+        "704addf544a06e5ee4bea37098463c23613da32020d604506da8c0518e1da4b7",
+        "f366f48f1ea9f2d1d3fe958c95ca84ea18e4c4ddb9366c336c927eb246fb38cb",
+        "03a7d1d856deb74c508e05031f9895dab54626251b3806e16b4bd12e781a7df5b9",
+        "tv2/m/0/2147483647H/1",
+    );
+}
+
+#[test]
+fn tv2_chain_m_0_2147483647h_1_2147483646h() {
+    let seed = hex::decode(
+        "fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a2\
+         9f9c999693908d8a8784817e7b7875726f6c696663605d5a5754514e4b484542",
+    )
+    .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    let child = m
+        .derive_child(n(0)).unwrap()
+        .derive_child(h(2147483647)).unwrap()
+        .derive_child(n(1)).unwrap()
+        .derive_child(h(2147483646)).unwrap();
+    assert_key_and_chain(
+        &child,
+        "f1c7c871a54a804afe328b4c83a1c33b8e5ff48f5087273f04efa83b247d6a2d",
+        "637807030d55d01f9a0cb3a7839515d796bd07706386a6eddf06cc29a65a0e29",
+        "02d2b36900396c9282fa14628566582f206a5dd0bcc8d5e892611806cafb0301f0",
+        "tv2/m/0/2147483647H/1/2147483646H",
+    );
+}
+
+#[test]
+fn tv2_chain_m_0_2147483647h_1_2147483646h_2() {
+    let seed = hex::decode(
+        "fffcf9f6f3f0edeae7e4e1dedbd8d5d2cfccc9c6c3c0bdbab7b4b1aeaba8a5a2\
+         9f9c999693908d8a8784817e7b7875726f6c696663605d5a5754514e4b484542",
+    )
+    .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    let child = m
+        .derive_child(n(0)).unwrap()
+        .derive_child(h(2147483647)).unwrap()
+        .derive_child(n(1)).unwrap()
+        .derive_child(h(2147483646)).unwrap()
+        .derive_child(n(2)).unwrap();
+    assert_key_and_chain(
+        &child,
+        "bb7d39bdb83ecf58f2fd82b6d918341cbef428661ef01ab97c28a4842125ac23",
+        "9452b549be8cea3ecb7a84bec10dcfd94afe4d129ebfd3b3cb58eedf394ed271",
+        "024d902e1a2fc7a8755ab5b694c575fce742c48d9ff192e63df5193e4c7afe1f9c",
+        "tv2/m/0/2147483647H/1/2147483646H/2",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test Vector 3
+// Seed: 4b381541583be4423346c643850da4b320e46a87ae3d2a4e6da11eba819cd4ac
+//       ba45d239319ac14f863b8d5ab5a0d0c64d2e8a1e7d1457df2e5a3c51c73235be
+// Tests retention of leading zeros in private key (see BIP-32 mediawiki).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tv3_chain_m() {
+    let seed = hex::decode(
+        "4b381541583be4423346c643850da4b320e46a87ae3d2a4e6da11eba819cd4ac\
+         ba45d239319ac14f863b8d5ab5a0d0c64d2e8a1e7d1457df2e5a3c51c73235be",
+    )
+    .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    assert_key_and_chain(
+        &m,
+        "00ddb80b067e0d4993197fe10f2657a844a384589847602d56f0c629c81aae32",
+        "01d28a3e53cffa419ec122c968b3259e16b65076495494d97cae10bbfec3c36f",
+        "03683af1ba5743bdfc798cf814efeeab2735ec52d95eced528e692b8e34c4e5669",
+        "tv3/m",
+    );
+}
+
+#[test]
+fn tv3_chain_m_0h() {
+    let seed = hex::decode(
+        "4b381541583be4423346c643850da4b320e46a87ae3d2a4e6da11eba819cd4ac\
+         ba45d239319ac14f863b8d5ab5a0d0c64d2e8a1e7d1457df2e5a3c51c73235be",
+    )
+    .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    let child = m.derive_child(h(0)).unwrap();
+    assert_key_and_chain(
+        &child,
+        "491f7a2eebc7b57028e0d3faa0acda02e75c33b03c48fb288c41e2ea44e1daef",
+        "e5fea12a97b927fc9dc3d2cb0d1ea1cf50aa5a1fdc1f933e8906bb38df3377bd",
+        "026557fdda1d5d43d79611f784780471f086d58e8126b8c40acb82272a7712e7f2",
+        "tv3/m/0H",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Test Vector 4
+// Seed: 3ddd5602285899a946114506157c7997e5444528f3003f6134712147db19b678
+// Tests retention of leading zeros in private key (see BIP-32 mediawiki).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tv4_chain_m() {
+    let seed = hex::decode("3ddd5602285899a946114506157c7997e5444528f3003f6134712147db19b678")
+        .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    assert_key_and_chain(
+        &m,
+        "12c0d59c7aa3a10973dbd3f478b65f2516627e3fe61e00c345be9a477ad2e215",
+        "d0c8a1f6edf2500798c3e0b54f1b56e45f6d03e6076abd36e5e2f54101e44ce6",
+        "026f6fedc9240f61daa9c7144b682a430a3a1366576f840bf2d070101fcbc9a02d",
+        "tv4/m",
+    );
+}
+
+#[test]
+fn tv4_chain_m_0h() {
+    let seed = hex::decode("3ddd5602285899a946114506157c7997e5444528f3003f6134712147db19b678")
+        .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    let child = m.derive_child(h(0)).unwrap();
+    assert_key_and_chain(
+        &child,
+        "00d948e9261e41362a688b916f297121ba6bfb2274a3575ac0e456551dfd7f7e",
+        "cdc0f06456a14876c898790e0b3b1a41c531170aec69da44ff7b7265bfe7743b",
+        "039382d2b6003446792d2917f7ac4b3edf079a1a94dd4eb010dc25109dda680a9d",
+        "tv4/m/0H",
+    );
+}
+
+#[test]
+fn tv4_chain_m_0h_1h() {
+    let seed = hex::decode("3ddd5602285899a946114506157c7997e5444528f3003f6134712147db19b678")
+        .unwrap();
+    let m = root_node_from_seed(&seed).unwrap();
+    let child = m.derive_child(h(0)).unwrap().derive_child(h(1)).unwrap();
+    assert_key_and_chain(
+        &child,
+        "3a2086edd7d9df86c3487a5905a1712a9aa664bce8cc268141e07549eaa8661d",
+        "a48ee6674c5264a237703fd383bccd9fad4d9378ac98ab05e6e7029b06360c0d",
+        "032edaf9e591ee27f3c69c36221e3c54c38088ef34e93fbb9bb2d4d9b92364cbbd",
+        "tv4/m/0H/1H",
     );
 }
 
