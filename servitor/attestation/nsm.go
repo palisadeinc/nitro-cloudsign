@@ -18,11 +18,7 @@ package attestation
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
-	"sync/atomic"
 	"time"
 )
 
@@ -74,65 +70,3 @@ const HPCacheMaxAge = 2*time.Hour + 50*time.Minute
 // HV mode requires fresh attestation per request with at most 5-minute staleness.
 const HVMaxAge = 5 * time.Minute
 
-// MockNSMClient is a deterministic in-memory NSMClient for unit tests.
-// It produces plausible but NOT cryptographically valid attestation documents.
-// MUST NOT be used in production.
-type MockNSMClient struct {
-	// Response is the fixed document bytes returned by GetAttestationDocument.
-	// If nil, a deterministic mock document is generated from the nonce.
-	Response []byte
-
-	// PCR0 is the fixed PCR0 value the mock will embed in deterministic documents.
-	PCR0 [48]byte
-	// PCR1 is the fixed PCR1 value.
-	PCR1 [48]byte
-	// PCR2 is the fixed PCR2 value.
-	PCR2 [48]byte
-
-	// DebugMode, if true, causes GetAttestationDocument to return ErrEnclaveDebugMode.
-	DebugMode bool
-
-	// FailWith, if non-nil, causes GetAttestationDocument to return this error.
-	FailWith error
-
-	// CallCount tracks the number of GetAttestationDocument calls for test assertions.
-	CallCount atomic.Int32
-}
-
-// NewMockNSMClient constructs a MockNSMClient with deterministic PCR values derived
-// from a test seed string.
-func NewMockNSMClient(testSeed string) *MockNSMClient {
-	seedHash := sha256.Sum256([]byte(testSeed))
-	var pcr0, pcr1, pcr2 [48]byte
-	for i := 0; i < 48; i++ {
-		pcr0[i] = seedHash[i%32]
-		pcr1[i] = seedHash[(i+1)%32]
-		pcr2[i] = seedHash[(i+2)%32]
-	}
-	return &MockNSMClient{PCR0: pcr0, PCR1: pcr1, PCR2: pcr2}
-}
-
-// GetAttestationDocument returns a mock attestation document.
-//
-// If DebugMode is true, returns ErrEnclaveDebugMode (production guard simulation).
-// If FailWith is non-nil, returns that error.
-// If Response is non-nil, returns Response.
-// Otherwise returns a deterministic mock document: "MOCK:<nonce_hex>:<pcr0_hex>".
-func (m *MockNSMClient) GetAttestationDocument(_ context.Context, nonce []byte) ([]byte, error) {
-	m.CallCount.Add(1)
-
-	if m.DebugMode {
-		return nil, ErrEnclaveDebugMode
-	}
-	if m.FailWith != nil {
-		return nil, m.FailWith
-	}
-	if m.Response != nil {
-		return m.Response, nil
-	}
-	raw := fmt.Sprintf("MOCK:%s:%s",
-		hex.EncodeToString(nonce),
-		hex.EncodeToString(m.PCR0[:]),
-	)
-	return []byte(raw), nil
-}

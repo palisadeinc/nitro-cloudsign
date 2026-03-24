@@ -8,19 +8,6 @@ import (
 	"github.com/palisadeinc/nitro-cloudsign/servitor/attestation"
 )
 
-// makeNonce returns a deterministic 32-byte nonce for tests.
-func makeNonce(b byte) []byte {
-	n := make([]byte, 32)
-	for i := range n {
-		n[i] = b
-	}
-	return n
-}
-
-// makeDoc returns a minimal fake CBOR document for test purposes.
-func makeDoc() []byte {
-	return []byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03}
-}
 
 func TestMockNSMClient_ReturnsDocument(t *testing.T) {
 	doc := makeDoc()
