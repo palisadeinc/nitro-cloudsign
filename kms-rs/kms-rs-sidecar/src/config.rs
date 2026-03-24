@@ -1,0 +1,126 @@
+//! Configuration loader for the kms-rs sidecar.
+//!
+//! All configuration is read from environment variables at startup. Sensitive
+//! values (PINs, credentials) are never logged or included in error messages
+//! returned to callers (FR-004).
+
+use std::env;
+use thiserror::Error;
+
+/// The HSM backend type to use, selected at deployment time via KMS_HSM_TYPE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HsmType {
+    SoftHsm2,
+    CloudHsm,
+    Luna,
+    BlockSafe,
+}
+
+impl HsmType {
+    /// Parse the KMS_HSM_TYPE environment variable.
+    pub fn from_env_str(s: &str) -> Option<Self> {
+        match s.to_lowercase().as_str() {
+            "softhsm" | "softhsm2" => Some(Self::SoftHsm2),
+            "cloudhsm" | "aws_cloudhsm" => Some(Self::CloudHsm),
+            "luna" | "thales_luna" => Some(Self::Luna),
+            "blocksafe" | "securosys" => Some(Self::BlockSafe),
+            _ => None,
+        }
+    }
+}
+
+/// SidecarConfig holds all configuration for the kms-rs sidecar.
+/// Sensitive values are held in-memory only; they are never written to logs
+/// or returned in gRPC error details.
+#[derive(Debug, Clone)]
+pub struct SidecarConfig {
+    /// Which HSM backend to use.
+    pub hsm_type: HsmType,
+
+    /// Address on which the gRPC server binds.
+    /// MUST be a loopback address (127.0.0.1:50051) — no external exposure (FR-003).
+    pub sidecar_addr: String,
+
+    // SoftHSM2-specific configuration (only populated when hsm_type == SoftHsm2)
+    pub softhsm2_lib_path: Option<String>,
+    pub softhsm2_slot_id: Option<u64>,
+    /// WARNING: PIN is sensitive — never log or include in error responses.
+    pub softhsm2_pin: Option<String>,
+
+    // AWS CloudHSM-specific configuration
+    pub cloudhsm_cluster_id: Option<String>,
+
+    // Thales Luna-specific configuration
+    pub luna_server_addr: Option<String>,
+    pub luna_client_cert_ref: Option<String>,
+
+    // Securosys BlockSafe-specific configuration
+    pub blocksafe_host: Option<String>,
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("KMS_HSM_TYPE is required (valid values: softhsm, cloudhsm, luna, blocksafe)")]
+    MissingHsmType,
+    #[error("KMS_HSM_TYPE {0:?} is not a valid backend")]
+    InvalidHsmType(String),
+    #[error("KMS_SIDECAR_ADDR must be a loopback address, got {0:?}")]
+    NonLoopbackAddr(String),
+    #[error("SoftHSM2 backend requires KMS_SOFTHSM2_LIB")]
+    MissingSoftHsmLib,
+    #[error("SoftHSM2 backend requires KMS_SOFTHSM2_SLOT_ID (a valid u64)")]
+    MissingSoftHsmSlot,
+    #[error("SoftHSM2 backend requires KMS_SOFTHSM2_PIN")]
+    MissingSoftHsmPin,
+}
+
+impl SidecarConfig {
+    /// Load configuration from environment variables.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let hsm_type_str = env::var("KMS_HSM_TYPE").unwrap_or_default();
+        if hsm_type_str.is_empty() {
+            return Err(ConfigError::MissingHsmType);
+        }
+        let hsm_type = HsmType::from_env_str(&hsm_type_str)
+            .ok_or_else(|| ConfigError::InvalidHsmType(hsm_type_str.clone()))?;
+
+        let sidecar_addr = env::var("KMS_SIDECAR_ADDR")
+            .unwrap_or_else(|_| "127.0.0.1:50051".to_string());
+
+        // Enforce loopback-only binding.
+        if !sidecar_addr.starts_with("127.") && !sidecar_addr.starts_with("[::1]") {
+            return Err(ConfigError::NonLoopbackAddr(sidecar_addr));
+        }
+
+        let softhsm2_lib_path = env::var("KMS_SOFTHSM2_LIB").ok();
+        let softhsm2_slot_id = env::var("KMS_SOFTHSM2_SLOT_ID")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok());
+        let softhsm2_pin = env::var("KMS_SOFTHSM2_PIN").ok();
+
+        // Validate required SoftHSM2 fields when that backend is selected.
+        if hsm_type == HsmType::SoftHsm2 {
+            if softhsm2_lib_path.is_none() {
+                return Err(ConfigError::MissingSoftHsmLib);
+            }
+            if softhsm2_slot_id.is_none() {
+                return Err(ConfigError::MissingSoftHsmSlot);
+            }
+            if softhsm2_pin.is_none() {
+                return Err(ConfigError::MissingSoftHsmPin);
+            }
+        }
+
+        Ok(Self {
+            hsm_type,
+            sidecar_addr,
+            softhsm2_lib_path,
+            softhsm2_slot_id,
+            softhsm2_pin,
+            cloudhsm_cluster_id: env::var("KMS_CLOUDHSM_CLUSTER_ID").ok(),
+            luna_server_addr: env::var("KMS_LUNA_SERVER_ADDR").ok(),
+            luna_client_cert_ref: env::var("KMS_LUNA_CLIENT_CERT_REF").ok(),
+            blocksafe_host: env::var("KMS_BLOCKSAFE_HOST").ok(),
+        })
+    }
+}

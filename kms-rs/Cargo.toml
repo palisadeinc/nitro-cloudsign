@@ -1,0 +1,3 @@
+[workspace]
+members = ["kms-rs-sidecar"]
+resolver = "2"

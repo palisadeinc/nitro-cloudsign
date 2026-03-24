@@ -1,0 +1,56 @@
+[package]
+name = "kms-rs-sidecar"
+version = "0.1.0"
+edition = "2021"
+description = "HSM PKCS#11 abstraction sidecar for the Palisade key management service"
+
+[lib]
+name = "kms_rs_sidecar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kms-rs-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+# gRPC server
+tonic = { version = "0.12", features = ["transport"] }
+prost = "0.13"
+tokio = { version = "1", features = ["full"] }
+
+# PKCS#11 HSM abstraction (cryptoki is the idiomatic Rust PKCS#11 wrapper)
+cryptoki = { version = "0.7", features = [] }
+
+# BIP32 scalar arithmetic
+k256 = { version = "0.13", features = ["arithmetic", "ecdsa", "pkcs8"] }
+hmac = "0.12"
+sha2 = "0.10"
+
+# Structured logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Serialization / error handling
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+uuid = { version = "1", features = ["v4"] }
+
+# AES-GCM for key handle encryption
+aes-gcm = "0.10"
+rand = "0.8"
+
+# Async utilities
+futures = "0.3"
+
+[build-dependencies]
+tonic-build = "0.12"
+
+[dev-dependencies]
+tokio-test = "0.4"
+hex = "0.4"
+
+[features]
+# Enable the SoftHSM2 integration tests. Requires SOFTHSM2_CONF env var and
+# `apt-get install softhsm2` in the CI environment.
+integration = []
