@@ -41,7 +41,7 @@ fn tv1_chain_m_0h() {
     let child = m.derive_child(h(0)).unwrap();
     assert_key_and_chain(
         &child,
-        "edb2e14f9ee77d26dd93b4fadede2f0b951e4a72d43bbec62572e5b5bf5041fb",
+        "edb2e14f9ee77d26dd93b4ecede8d16ed408ce149b6cd80b0715a2d911a0afea",
         "47fdacbd0f1097043b78c63c20c34ef4ed9a111d980047ad16282c7ae6236141",
         "035a784662a4a20a65bf6aab9ae98a6c068a81c52e4b032c0fb5400c706cfccc56",
         "m/0H",
@@ -111,7 +111,7 @@ fn tv1_chain_m_0h_1_2h_2_1000000000() {
         &child,
         "471b76e389e528d6de6d816857e012c5455051cad6660850e58372a6c3e6e7c8",
         "c783e67b921d2beb8f6b389cc646d7263b4145701dadd2161548a8b078e65e9e",
-        "022a471424da5e657499d1ff51cb31ef5a733b5051d0fcd1c09f6c54b0e28b0b3f",
+        "022a471424da5e657499d1ff51cb43c47481a03b1e77f951fe64cec9f5a48f7011",
         "m/0H/1/2H/2/1000000000",
     );
 }

@@ -210,7 +210,7 @@ mod tests {
 
         assert_eq!(
             hex::encode(child.key),
-            "edb2e14f9ee77d26dd93b4fadede2f0b951e4a72d43bbec62572e5b5bf5041fb",
+            "edb2e14f9ee77d26dd93b4ecede8d16ed408ce149b6cd80b0715a2d911a0afea",
             "m/0H key"
         );
         assert_eq!(
