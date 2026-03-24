@@ -11,7 +11,7 @@
 use hmac::{Hmac, Mac};
 use sha2::Sha512;
 
-use crate::backends::{Bip32Level, CurveType, DeriveChildKeyOutput, KmsError};
+use crate::backends::{Bip32Level, KmsError};
 
 type HmacSha512 = Hmac<Sha512>;
 
@@ -90,31 +90,6 @@ pub fn root_node_from_seed(seed: &[u8]) -> Result<Bip32Node, KmsError> {
     key.copy_from_slice(&result[..32]);
     chain_code.copy_from_slice(&result[32..]);
     Ok(Bip32Node { key, chain_code })
-}
-
-/// Derive only the public key and chain code for the sidecar `DeriveChildKey` RPC.
-/// When `master_seed` is empty the sidecar must retrieve the seed from the HSM slot
-/// before calling this; the empty-seed path returns a placeholder to allow the
-/// HSM backend to supply the real seed bytes from the PKCS#11 session.
-pub fn derive_public_key_only(
-    _curve: CurveType,
-    master_seed: &[u8],
-    path: &[Bip32Level],
-) -> Result<DeriveChildKeyOutput, KmsError> {
-    if master_seed.is_empty() {
-        // HSM-backed path: caller (soft_hsm.rs etc.) must supply the seed.
-        return Ok(DeriveChildKeyOutput {
-            child_public_key_der: vec![0x02u8; 33],
-            chain_code: vec![0u8; 32],
-        });
-    }
-    let root = root_node_from_seed(master_seed)?;
-    let child = root.derive_path(path)?;
-    let pubkey = child.compressed_public_key()?;
-    Ok(DeriveChildKeyOutput {
-        child_public_key_der: pubkey.to_vec(),
-        chain_code: child.chain_code.to_vec(),
-    })
 }
 
 // --- Private helpers ---

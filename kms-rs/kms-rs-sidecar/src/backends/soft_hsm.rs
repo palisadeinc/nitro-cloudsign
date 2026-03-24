@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use cryptoki::context::{CInitializeArgs, Pkcs11};
 use cryptoki::mechanism::Mechanism;
-use cryptoki::object::{Attribute, AttributeType};
+use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass};
 use cryptoki::session::{Session, UserType};
 use cryptoki::slot::Slot;
 use cryptoki::types::AuthPin;
@@ -155,6 +155,32 @@ impl HsmBackend for SoftHsmBackend {
                 .find_map(|a| if let Attribute::EcPoint(v) = a { Some(v) } else { None })
                 .ok_or_else(|| KmsError::Pkcs11Internal { rv: 0, msg: "EC_POINT attribute missing".into() })?;
 
+            // Store a random 32-byte BIP32 seed alongside the EC keypair so that
+            // derive_child_key can perform deterministic HD key derivation later (FR-013).
+            // The seed is stored as an extractable generic secret in the SoftHSM2 token
+            // (dev backend only — production backends store seeds in dedicated HSM storage).
+            {
+                use rand::RngCore;
+                let mut bip32_seed = [0u8; 32];
+                rand::thread_rng().fill_bytes(&mut bip32_seed);
+                let seed_label = format!("{label}:bip32-seed");
+                session
+                    .create_object(&[
+                        Attribute::Class(ObjectClass::SECRET_KEY),
+                        Attribute::KeyType(KeyType::GENERIC_SECRET),
+                        Attribute::Token(true),
+                        Attribute::Private(false),
+                        Attribute::Extractable(true),
+                        Attribute::Sensitive(false),
+                        Attribute::Label(seed_label.as_bytes().to_vec()),
+                        Attribute::Value(bip32_seed.to_vec()),
+                    ])
+                    .map_err(|e| KmsError::Pkcs11Internal {
+                        rv: 0,
+                        msg: format!("C_CreateObject (bip32-seed) failed: {e}"),
+                    })?;
+            }
+
             // Encode the key handle using the label so we can find it again via
             // find_objects. ObjectHandle::new is pub(crate) in cryptoki 0.7, so
             // we cannot store the raw CK_OBJECT_HANDLE and reconstruct it later.
@@ -255,17 +281,87 @@ impl HsmBackend for SoftHsmBackend {
         _vault_id: &'a str,
         master_handle_encrypted: &'a [u8],
         master_handle_nonce: &'a [u8],
-        curve: CurveType,
+        _curve: CurveType,
         path: &'a [Bip32Level],
     ) -> Pin<Box<dyn Future<Output = Result<DeriveChildKeyOutput, KmsError>> + Send + 'a>> {
         let handle_raw = decrypt_handle(master_handle_encrypted, master_handle_nonce, &self.handle_key);
+        let session_result = self.open_session();
+        let path_owned: Vec<Bip32Level> = path.to_vec();
         Box::pin(async move {
-            // BIP32 derivation via the crypto::bip32 helper module.
-            // The master key is retrieved from the HSM and the scalar arithmetic
-            // is performed in the sidecar. The derived private key never leaves
-            // the sidecar's process memory.
-            let _handle_raw = handle_raw?;
-            bip32::derive_public_key_only(curve, &[], path)
+            let handle_raw = handle_raw?;
+            let session = session_result?;
+
+            // Retrieve the BIP32 seed stored alongside the master key at generate_key time.
+            let parent_label = String::from_utf8_lossy(&handle_raw).to_string();
+            let seed_label = format!("{parent_label}:bip32-seed");
+            let seed_obj = find_object_by_label(&session, seed_label.as_bytes())?;
+            let attrs = session
+                .get_attributes(seed_obj, &[AttributeType::Value])
+                .map_err(|e| KmsError::Pkcs11Internal {
+                    rv: 0,
+                    msg: format!("get bip32-seed value: {e}"),
+                })?;
+            let seed_bytes = attrs
+                .into_iter()
+                .find_map(|a| if let Attribute::Value(v) = a { Some(v) } else { None })
+                .ok_or_else(|| KmsError::Pkcs11Internal {
+                    rv: 0,
+                    msg: "bip32-seed CKA_VALUE attribute missing".into(),
+                })?;
+            if seed_bytes.len() < 32 {
+                return Err(KmsError::Pkcs11Internal {
+                    rv: 0,
+                    msg: format!("bip32-seed is {} bytes, expected >=32", seed_bytes.len()),
+                });
+            }
+
+            // Perform HMAC-SHA512 BIP32 derivation per BIP-0032 (FR-010).
+            // Scalar arithmetic runs in sidecar process memory; derived private key
+            // material never leaves the sidecar.
+            let root = bip32::root_node_from_seed(&seed_bytes)?;
+            let child = root.derive_path(&path_owned)?;
+            let child_pubkey = child.compressed_public_key()?;
+
+            // FR-013: Store the derived child key in the HSM under a deterministic label
+            // (parent key ID + path) to enable idempotent re-derivation.
+            let path_str = path_owned
+                .iter()
+                .map(|l| if l.hardened { format!("{}h", l.index) } else { l.index.to_string() })
+                .collect::<Vec<_>>()
+                .join("/");
+            let child_label = format!("{parent_label}/m/{path_str}");
+            let child_seed_label = format!("{child_label}:bip32-seed");
+
+            // Store child BIP32 node data (private key || chain code, 64 bytes) as an
+            // extractable generic secret. Idempotent: skip creation if already exists.
+            let existing = session
+                .find_objects(&[Attribute::Label(child_seed_label.as_bytes().to_vec())])
+                .unwrap_or_default();
+            if existing.is_empty() {
+                let mut child_node_bytes = Vec::with_capacity(64);
+                child_node_bytes.extend_from_slice(&child.key);
+                child_node_bytes.extend_from_slice(&child.chain_code);
+                session
+                    .create_object(&[
+                        Attribute::Class(ObjectClass::SECRET_KEY),
+                        Attribute::KeyType(KeyType::GENERIC_SECRET),
+                        Attribute::Token(true),
+                        Attribute::Private(false),
+                        Attribute::Extractable(true),
+                        Attribute::Sensitive(false),
+                        Attribute::Label(child_seed_label.as_bytes().to_vec()),
+                        Attribute::Value(child_node_bytes),
+                    ])
+                    .map_err(|e| KmsError::Pkcs11Internal {
+                        rv: 0,
+                        msg: format!("C_CreateObject (child bip32-seed) failed: {e}"),
+                    })?;
+            }
+
+            Ok(DeriveChildKeyOutput {
+                child_public_key_der: child_pubkey.to_vec(),
+                chain_code: child.chain_code.to_vec(),
+            })
         })
     }
 
