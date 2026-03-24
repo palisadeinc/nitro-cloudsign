@@ -14,6 +14,7 @@ package attestation
 // AttestationCache is safe for concurrent use.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -35,9 +36,13 @@ const (
 // round-trip exceeded HVMaxAge, indicating the document may already be stale.
 var ErrDocumentTooOld = errors.New("attestation document age exceeds HV maximum of 5 minutes")
 
-// cachedEntry holds an attestation document and the time it was obtained.
+// cachedEntry holds an attestation document, the nonce it was generated with,
+// and the time it was obtained.
+// The nonce is stored so that only requests using the same nonce can be served
+// from cache — a fresh nonce always bypasses the cache per FR-027.
 type cachedEntry struct {
 	data    []byte
+	nonce   []byte
 	fetchAt time.Time
 }
 
@@ -81,13 +86,20 @@ func (c *AttestationCache) Get(ctx context.Context, nonce []byte) (doc []byte, c
 }
 
 // getHP serves from cache or fetches, then updates the cache.
+//
+// A "fresh" nonce (one that does not match the cached document's nonce) always
+// bypasses the cache and triggers a new NSM fetch, per FR-027. This prevents
+// the cache from returning a document whose embedded nonce does not match the
+// caller's nonce — which would defeat the replay-prevention guarantee.
+//
+// Callers that reuse the same nonce within HPCacheMaxAge receive the cached doc.
 func (c *AttestationCache) getHP(ctx context.Context, nonce []byte) ([]byte, bool, error) {
-	// Fast path: return cached doc under read lock if still valid.
+	// Fast path: return cached doc under read lock if nonce matches and not expired.
 	c.mu.RLock()
 	cur := c.current
 	c.mu.RUnlock()
 
-	if cur != nil && time.Since(cur.fetchAt) < HPCacheMaxAge {
+	if cur != nil && bytes.Equal(nonce, cur.nonce) && time.Since(cur.fetchAt) < HPCacheMaxAge {
 		return cur.data, true, nil
 	}
 
@@ -95,7 +107,7 @@ func (c *AttestationCache) getHP(ctx context.Context, nonce []byte) ([]byte, boo
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.current != nil && time.Since(c.current.fetchAt) < HPCacheMaxAge {
+	if c.current != nil && bytes.Equal(nonce, c.current.nonce) && time.Since(c.current.fetchAt) < HPCacheMaxAge {
 		return c.current.data, true, nil
 	}
 
@@ -103,7 +115,9 @@ func (c *AttestationCache) getHP(ctx context.Context, nonce []byte) ([]byte, boo
 	if err != nil {
 		return nil, false, fmt.Errorf("attestation cache HP fetch: %w", err)
 	}
-	c.current = &cachedEntry{data: data, fetchAt: time.Now()}
+	nonceCopy := make([]byte, len(nonce))
+	copy(nonceCopy, nonce)
+	c.current = &cachedEntry{data: data, nonce: nonceCopy, fetchAt: time.Now()}
 	return data, false, nil
 }
 

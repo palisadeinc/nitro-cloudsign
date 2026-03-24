@@ -109,6 +109,53 @@ func TestAttestationCache_HP_Invalidate(t *testing.T) {
 	}
 }
 
+// TestAttestationCache_HP_FreshNonceBypassesCache verifies FR-027: a request
+// with a different nonce bypasses the HP cache and fetches a fresh document.
+func TestAttestationCache_HP_FreshNonceBypassesCache(t *testing.T) {
+	doc := makeDoc()
+	mock := &attestation.MockNSMClient{Response: doc}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHighPerf)
+
+	nonce1 := makeNonce(0x01)
+	nonce2 := makeNonce(0x02)
+
+	// First request with nonce1 — cache miss, NSM called.
+	_, cached, err := cache.Get(context.Background(), nonce1)
+	if err != nil {
+		t.Fatalf("nonce1 first call: unexpected error: %v", err)
+	}
+	if cached {
+		t.Error("first call must be a cache miss")
+	}
+	if mock.CallCount.Load() != 1 {
+		t.Errorf("expected 1 NSM call after nonce1, got %d", mock.CallCount.Load())
+	}
+
+	// Second request with same nonce1 — cache hit, NSM not called.
+	_, cached, err = cache.Get(context.Background(), nonce1)
+	if err != nil {
+		t.Fatalf("nonce1 second call: unexpected error: %v", err)
+	}
+	if !cached {
+		t.Error("same-nonce second call must be a cache hit")
+	}
+	if mock.CallCount.Load() != 1 {
+		t.Errorf("expected still 1 NSM call after nonce1 cache hit, got %d", mock.CallCount.Load())
+	}
+
+	// Third request with fresh nonce2 — must bypass cache and call NSM.
+	_, cached, err = cache.Get(context.Background(), nonce2)
+	if err != nil {
+		t.Fatalf("nonce2 call: unexpected error: %v", err)
+	}
+	if cached {
+		t.Error("fresh nonce must bypass cache (FR-027): got cache hit, want miss")
+	}
+	if mock.CallCount.Load() != 2 {
+		t.Errorf("expected 2 NSM calls after fresh nonce2, got %d", mock.CallCount.Load())
+	}
+}
+
 // ─── HV mode tests ────────────────────────────────────────────────────────────
 
 // TestAttestationCache_HV_AlwaysFresh verifies that HV mode calls NSM on
