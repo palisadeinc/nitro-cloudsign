@@ -51,15 +51,18 @@ impl KmsService for KmsServer {
         &self,
         request: Request<GenerateKeyRequest>,
     ) -> Result<Response<GenerateKeyResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
         let req = request.into_inner();
         let curve = proto_curve_to_backend(req.curve_type)?;
+        let start = std::time::Instant::now();
 
         match self.backend.generate_key(&req.vault_id, &req.key_id, curve, &req.label_prefix).await {
             Ok(out) => {
+                let duration_ms = start.elapsed().as_millis() as u64;
                 // audit_id is emitted to stdout for log scraping; GenerateKeyResponse
                 // does not carry it in the proto contract (callers use SignResponse/DestroyKeyResponse
                 // for audit correlation, not GenerateKeyResponse).
-                let _audit_id = audit::emit_success("GenerateKey", &req.vault_id, &req.key_id);
+                let _audit_id = audit::emit_success("GenerateKey", &req.vault_id, &req.key_id, &caller, duration_ms);
                 Ok(Response::new(GenerateKeyResponse {
                     key_handle_encrypted: out.key_handle_encrypted,
                     key_handle_nonce: out.key_handle_nonce,
@@ -67,7 +70,8 @@ impl KmsService for KmsServer {
                 }))
             }
             Err(e) => {
-                audit::emit_failure("GenerateKey", &req.vault_id, &req.key_id, &kms_error_code_str(&e));
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_failure("GenerateKey", &req.vault_id, &req.key_id, &kms_error_code_str(&e), &caller, duration_ms);
                 Err(kms_error_to_status(e))
             }
         }
@@ -77,18 +81,23 @@ impl KmsService for KmsServer {
         &self,
         request: Request<GetPublicKeyRequest>,
     ) -> Result<Response<GetPublicKeyResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
         let req = request.into_inner();
+        let start = std::time::Instant::now();
+
         match self
             .backend
             .get_public_key(&req.vault_id, &req.key_id, &req.key_handle_encrypted, &req.key_handle_nonce)
             .await
         {
             Ok(der) => {
-                audit::emit_success("GetPublicKey", &req.vault_id, &req.key_id);
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_success("GetPublicKey", &req.vault_id, &req.key_id, &caller, duration_ms);
                 Ok(Response::new(GetPublicKeyResponse { public_key_der: der }))
             }
             Err(e) => {
-                audit::emit_failure("GetPublicKey", &req.vault_id, &req.key_id, &kms_error_code_str(&e));
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_failure("GetPublicKey", &req.vault_id, &req.key_id, &kms_error_code_str(&e), &caller, duration_ms);
                 Err(kms_error_to_status(e))
             }
         }
@@ -98,8 +107,10 @@ impl KmsService for KmsServer {
         &self,
         request: Request<SignRequest>,
     ) -> Result<Response<SignResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
         let req = request.into_inner();
         let curve = proto_curve_to_backend(req.curve_type)?;
+        let start = std::time::Instant::now();
 
         match self
             .backend
@@ -114,11 +125,13 @@ impl KmsService for KmsServer {
             .await
         {
             Ok(sig) => {
-                let audit_id = audit::emit_success("Sign", &req.vault_id, &req.key_id);
+                let duration_ms = start.elapsed().as_millis() as u64;
+                let audit_id = audit::emit_success("Sign", &req.vault_id, &req.key_id, &caller, duration_ms);
                 Ok(Response::new(SignResponse { signature: sig, audit_id }))
             }
             Err(e) => {
-                audit::emit_failure("Sign", &req.vault_id, &req.key_id, &kms_error_code_str(&e));
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_failure("Sign", &req.vault_id, &req.key_id, &kms_error_code_str(&e), &caller, duration_ms);
                 Err(kms_error_to_status(e))
             }
         }
@@ -128,8 +141,10 @@ impl KmsService for KmsServer {
         &self,
         request: Request<VerifyRequest>,
     ) -> Result<Response<VerifyResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
         let req = request.into_inner();
         let curve = proto_curve_to_backend(req.curve_type)?;
+        let start = std::time::Instant::now();
 
         match self
             .backend
@@ -145,11 +160,13 @@ impl KmsService for KmsServer {
             .await
         {
             Ok(valid) => {
-                audit::emit_success("Verify", &req.vault_id, &req.key_id);
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_success("Verify", &req.vault_id, &req.key_id, &caller, duration_ms);
                 Ok(Response::new(VerifyResponse { valid }))
             }
             Err(e) => {
-                audit::emit_failure("Verify", &req.vault_id, &req.key_id, &kms_error_code_str(&e));
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_failure("Verify", &req.vault_id, &req.key_id, &kms_error_code_str(&e), &caller, duration_ms);
                 Err(kms_error_to_status(e))
             }
         }
@@ -159,6 +176,7 @@ impl KmsService for KmsServer {
         &self,
         request: Request<DeriveChildKeyRequest>,
     ) -> Result<Response<DeriveChildKeyResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
         let req = request.into_inner();
         let curve = proto_curve_to_backend(req.curve_type)?;
         let path: Vec<Bip32Level> = req
@@ -166,6 +184,7 @@ impl KmsService for KmsServer {
             .iter()
             .map(|l| Bip32Level { index: l.index, hardened: l.hardened })
             .collect();
+        let start = std::time::Instant::now();
 
         match self
             .backend
@@ -179,14 +198,16 @@ impl KmsService for KmsServer {
             .await
         {
             Ok(out) => {
-                audit::emit_success("DeriveChildKey", &req.vault_id, "");
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_success("DeriveChildKey", &req.vault_id, "", &caller, duration_ms);
                 Ok(Response::new(DeriveChildKeyResponse {
                     child_public_key_der: out.child_public_key_der,
                     chain_code: out.chain_code,
                 }))
             }
             Err(e) => {
-                audit::emit_failure("DeriveChildKey", &req.vault_id, "", &kms_error_code_str(&e));
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_failure("DeriveChildKey", &req.vault_id, "", &kms_error_code_str(&e), &caller, duration_ms);
                 Err(kms_error_to_status(e))
             }
         }
@@ -196,13 +217,14 @@ impl KmsService for KmsServer {
         &self,
         request: Request<RefreshKeySharesRequest>,
     ) -> Result<Response<RefreshKeySharesResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
         let req = request.into_inner();
         // The sidecar participates in refresh ceremonies for HSM+MPC hybrid vaults.
         // Full implementation requires the MPC ceremony coordinator to provide the
         // encrypted delta; the sidecar re-randomizes the HSM-resident share and
         // returns the new encrypted handle.
         // This stub returns Unimplemented — wired in a later ceremony integration PR.
-        audit::emit_failure("RefreshKeyShares", &req.vault_id, "", "UNIMPLEMENTED");
+        audit::emit_failure("RefreshKeyShares", &req.vault_id, "", "UNIMPLEMENTED", &caller, 0);
         Err(Status::unimplemented(
             "RefreshKeyShares: HSM+MPC hybrid ceremony not yet implemented in this sidecar version",
         ))
@@ -212,18 +234,23 @@ impl KmsService for KmsServer {
         &self,
         request: Request<DestroyKeyRequest>,
     ) -> Result<Response<DestroyKeyResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
         let req = request.into_inner();
+        let start = std::time::Instant::now();
+
         match self
             .backend
             .destroy_key(&req.vault_id, &req.key_id, &req.key_handle_encrypted, &req.key_handle_nonce)
             .await
         {
             Ok(()) => {
-                let audit_id = audit::emit_success("DestroyKey", &req.vault_id, &req.key_id);
+                let duration_ms = start.elapsed().as_millis() as u64;
+                let audit_id = audit::emit_success("DestroyKey", &req.vault_id, &req.key_id, &caller, duration_ms);
                 Ok(Response::new(DestroyKeyResponse { destroyed: true, audit_id }))
             }
             Err(e) => {
-                audit::emit_failure("DestroyKey", &req.vault_id, &req.key_id, &kms_error_code_str(&e));
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_failure("DestroyKey", &req.vault_id, &req.key_id, &kms_error_code_str(&e), &caller, duration_ms);
                 Err(kms_error_to_status(e))
             }
         }
@@ -231,11 +258,15 @@ impl KmsService for KmsServer {
 
     async fn get_hsm_info(
         &self,
-        _request: Request<GetHsmInfoRequest>,
+        request: Request<GetHsmInfoRequest>,
     ) -> Result<Response<GetHsmInfoResponse>, Status> {
+        let caller = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
+        let start = std::time::Instant::now();
+
         match self.backend.get_hsm_info().await {
             Ok(info) => {
-                audit::emit_success("GetHsmInfo", "", "");
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_success("GetHsmInfo", "", "", &caller, duration_ms);
                 let supported_algorithms: Vec<i32> = info
                     .supported_curves
                     .iter()
@@ -256,7 +287,8 @@ impl KmsService for KmsServer {
                 }))
             }
             Err(e) => {
-                audit::emit_failure("GetHsmInfo", "", "", &kms_error_code_str(&e));
+                let duration_ms = start.elapsed().as_millis() as u64;
+                audit::emit_failure("GetHsmInfo", "", "", &kms_error_code_str(&e), &caller, duration_ms);
                 Err(kms_error_to_status(e))
             }
         }

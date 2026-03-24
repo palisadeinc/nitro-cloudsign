@@ -11,6 +11,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 /// AuditEvent is the JSON structure written to stdout for every HSM operation.
+/// Fields satisfy FR-006: operation, key_id, caller, timestamp, duration, outcome.
 #[derive(Debug, Serialize)]
 pub struct AuditEvent {
     /// RFC3339 timestamp of the operation.
@@ -21,6 +22,11 @@ pub struct AuditEvent {
     pub vault_id: String,
     /// Key identifier — may be empty for operations that do not reference a key.
     pub key_id: String,
+    /// Network address of the gRPC caller (e.g., "127.0.0.1:12345").
+    /// Empty string when the transport does not expose a peer address.
+    pub caller: String,
+    /// Elapsed time for the operation in milliseconds (FR-006).
+    pub duration_ms: u64,
     /// "ok" on success, "err" on failure.
     pub result: String,
     /// Machine-readable error code — null on success.
@@ -34,13 +40,15 @@ pub struct AuditEvent {
 ///
 /// The audit_id is returned so it can be included in the gRPC response
 /// (callers store it for cross-referencing with the platform audit log).
-pub fn emit_success(op: &str, vault_id: &str, key_id: &str) -> String {
+pub fn emit_success(op: &str, vault_id: &str, key_id: &str, caller: &str, duration_ms: u64) -> String {
     let audit_id = Uuid::new_v4().to_string();
     let event = AuditEvent {
         ts: now_rfc3339(),
         op: op.to_string(),
         vault_id: vault_id.to_string(),
         key_id: key_id.to_string(),
+        caller: caller.to_string(),
+        duration_ms,
         result: "ok".to_string(),
         error_code: None,
         audit_id: audit_id.clone(),
@@ -53,13 +61,15 @@ pub fn emit_success(op: &str, vault_id: &str, key_id: &str) -> String {
 }
 
 /// Emit a failure audit event for an HSM operation.
-pub fn emit_failure(op: &str, vault_id: &str, key_id: &str, error_code: &str) -> String {
+pub fn emit_failure(op: &str, vault_id: &str, key_id: &str, error_code: &str, caller: &str, duration_ms: u64) -> String {
     let audit_id = Uuid::new_v4().to_string();
     let event = AuditEvent {
         ts: now_rfc3339(),
         op: op.to_string(),
         vault_id: vault_id.to_string(),
         key_id: key_id.to_string(),
+        caller: caller.to_string(),
+        duration_ms,
         result: "err".to_string(),
         error_code: Some(error_code.to_string()),
         audit_id: audit_id.clone(),
