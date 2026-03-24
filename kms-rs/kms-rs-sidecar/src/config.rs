@@ -5,6 +5,7 @@
 //! returned to callers (FR-004).
 
 use std::env;
+use hex;
 use thiserror::Error;
 
 /// The HSM backend type to use, selected at deployment time via KMS_HSM_TYPE.
@@ -47,6 +48,15 @@ pub struct SidecarConfig {
     /// WARNING: PIN is sensitive — never log or include in error responses.
     pub softhsm2_pin: Option<String>,
 
+    /// AES-256-GCM key used to encrypt key handles stored outside the HSM.
+    /// Loaded from KMS_HANDLE_KEY (64 lowercase hex chars = 32 bytes).
+    /// WARNING: key material — never log or include in error responses.
+    ///
+    /// This field uses a fixed-size array so the key bytes live in the struct
+    /// directly (no heap allocation). Zeroize on drop is handled by callers that
+    /// hold the config transiently; the sidecar reloads config only at startup.
+    pub handle_encryption_key: [u8; 32],
+
     // AWS CloudHSM-specific configuration
     pub cloudhsm_cluster_id: Option<String>,
 
@@ -77,6 +87,10 @@ pub enum ConfigError {
     MissingSoftHsmSlot,
     #[error("SoftHSM2 backend requires KMS_SOFTHSM2_PIN")]
     MissingSoftHsmPin,
+    #[error("KMS_HANDLE_KEY is required: must be exactly 64 lowercase hex characters (32 bytes)")]
+    MissingHandleKey,
+    #[error("KMS_HANDLE_KEY is invalid: must be exactly 64 lowercase hex characters (32 bytes)")]
+    InvalidHandleKey,
 }
 
 impl SidecarConfig {
@@ -96,6 +110,23 @@ impl SidecarConfig {
         if !sidecar_addr.starts_with("127.") && !sidecar_addr.starts_with("[::1]") {
             return Err(ConfigError::NonLoopbackAddr(sidecar_addr));
         }
+
+        // Load the handle encryption key from KMS_HANDLE_KEY (64 hex chars = 32 bytes).
+        // This key protects key handles stored outside the HSM; a hardcoded or zero key
+        // provides no protection. A missing key is a hard startup failure (fail-closed).
+        let handle_encryption_key = {
+            let hex_str = env::var("KMS_HANDLE_KEY").unwrap_or_default();
+            if hex_str.is_empty() {
+                return Err(ConfigError::MissingHandleKey);
+            }
+            let decoded = hex::decode(&hex_str).map_err(|_| ConfigError::InvalidHandleKey)?;
+            if decoded.len() != 32 {
+                return Err(ConfigError::InvalidHandleKey);
+            }
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&decoded);
+            key
+        };
 
         let softhsm2_lib_path = env::var("KMS_SOFTHSM2_LIB").ok();
         let softhsm2_slot_id = env::var("KMS_SOFTHSM2_SLOT_ID")
@@ -126,6 +157,7 @@ impl SidecarConfig {
         Ok(Self {
             hsm_type,
             sidecar_addr,
+            handle_encryption_key,
             softhsm2_lib_path,
             softhsm2_slot_id,
             softhsm2_pin,

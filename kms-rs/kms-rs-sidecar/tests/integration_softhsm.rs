@@ -23,14 +23,26 @@ mod softhsm {
     use kms_rs_sidecar::backends::{Bip32Level, CurveType, HsmBackend};
     use kms_rs_sidecar::backends::soft_hsm::SoftHsmBackend;
     use kms_rs_sidecar::config::{HsmType, SidecarConfig};
+    use hex;
 
     /// Build a SidecarConfig suitable for the SoftHSM2 integration test slot.
     /// All values are read from environment variables so the CI workflow can
     /// configure them without modifying source code.
     fn test_config() -> SidecarConfig {
+        // Use KMS_HANDLE_KEY from env, or a well-known test-only key (32 zero bytes).
+        // NEVER use a zero key outside of tests.
+        let handle_encryption_key = std::env::var("KMS_HANDLE_KEY")
+            .ok()
+            .and_then(|hex| {
+                let b = hex::decode(&hex).ok()?;
+                if b.len() == 32 { let mut k = [0u8; 32]; k.copy_from_slice(&b); Some(k) } else { None }
+            })
+            .unwrap_or([0u8; 32]);
+
         SidecarConfig {
             hsm_type: HsmType::SoftHsm2,
             sidecar_addr: "127.0.0.1:50099".to_string(),
+            handle_encryption_key,
             softhsm2_lib_path: Some(
                 std::env::var("KMS_SOFTHSM2_LIB")
                     .unwrap_or_else(|_| "/usr/lib/softhsm/libsofthsm2.so".to_string()),

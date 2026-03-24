@@ -39,6 +39,8 @@ uuid = { version = "1", features = ["v4"] }
 # AES-GCM for key handle encryption
 aes-gcm = "0.10"
 rand = "0.8"
+# Hex encoding/decoding used in config (KMS_HANDLE_KEY is a 64-char hex string)
+hex = "0.4"
 
 # Async utilities
 futures = "0.3"
@@ -48,7 +50,6 @@ tonic-build = "0.12"
 
 [dev-dependencies]
 tokio-test = "0.4"
-hex = "0.4"
 
 [features]
 # Enable the SoftHSM2 integration tests. Requires SOFTHSM2_CONF env var and

@@ -33,6 +33,9 @@ pub struct SoftHsmBackend {
     pkcs11: Arc<Pkcs11>,
     slot: Slot,
     pin: AuthPin,
+    /// AES-256-GCM key used to encrypt/decrypt key handles.
+    /// Loaded from KMS_HANDLE_KEY at startup — never a hardcoded value.
+    handle_key: [u8; 32],
 }
 
 impl SoftHsmBackend {
@@ -68,6 +71,7 @@ impl SoftHsmBackend {
             pkcs11: Arc::new(pkcs11),
             slot,
             pin: AuthPin::new(pin_str.to_string()),
+            handle_key: config.handle_encryption_key,
         })
     }
 
@@ -94,6 +98,7 @@ impl HsmBackend for SoftHsmBackend {
         label_prefix: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<GenerateKeyOutput, KmsError>> + Send + 'a>> {
         let session_result = self.open_session();
+        let handle_key = self.handle_key;
         Box::pin(async move {
             let session = session_result?;
             let label = format!("{label_prefix}/palisade/{vault_id}/{key_id}");
@@ -154,7 +159,7 @@ impl HsmBackend for SoftHsmBackend {
             // find_objects. ObjectHandle::new is pub(crate) in cryptoki 0.7, so
             // we cannot store the raw CK_OBJECT_HANDLE and reconstruct it later.
             let handle_raw = label.as_bytes().to_vec();
-            let (key_handle_encrypted, key_handle_nonce) = encrypt_handle(&handle_raw);
+            let (key_handle_encrypted, key_handle_nonce) = encrypt_handle(&handle_raw, &handle_key);
 
             Ok(GenerateKeyOutput {
                 key_handle_encrypted,
@@ -172,7 +177,7 @@ impl HsmBackend for SoftHsmBackend {
         handle_nonce: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, KmsError>> + Send + 'a>> {
         let session_result = self.open_session();
-        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce);
+        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce, &self.handle_key);
         Box::pin(async move {
             let session = session_result?;
             let handle_raw = handle_raw?;
@@ -202,7 +207,7 @@ impl HsmBackend for SoftHsmBackend {
             return Box::pin(async move { Err(KmsError::InvalidMessageHash(len)) });
         }
         let session_result = self.open_session();
-        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce);
+        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce, &self.handle_key);
         Box::pin(async move {
             let session = session_result?;
             let handle_raw = handle_raw?;
@@ -229,7 +234,7 @@ impl HsmBackend for SoftHsmBackend {
         signature: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = Result<bool, KmsError>> + Send + 'a>> {
         let session_result = self.open_session();
-        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce);
+        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce, &self.handle_key);
         Box::pin(async move {
             let session = session_result?;
             let handle_raw = handle_raw?;
@@ -253,7 +258,7 @@ impl HsmBackend for SoftHsmBackend {
         curve: CurveType,
         path: &'a [Bip32Level],
     ) -> Pin<Box<dyn Future<Output = Result<DeriveChildKeyOutput, KmsError>> + Send + 'a>> {
-        let handle_raw = decrypt_handle(master_handle_encrypted, master_handle_nonce);
+        let handle_raw = decrypt_handle(master_handle_encrypted, master_handle_nonce, &self.handle_key);
         Box::pin(async move {
             // BIP32 derivation via the crypto::bip32 helper module.
             // The master key is retrieved from the HSM and the scalar arithmetic
@@ -272,7 +277,7 @@ impl HsmBackend for SoftHsmBackend {
         handle_nonce: &'a [u8],
     ) -> Pin<Box<dyn Future<Output = Result<(), KmsError>> + Send + 'a>> {
         let session_result = self.open_session();
-        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce);
+        let handle_raw = decrypt_handle(handle_encrypted, handle_nonce, &self.handle_key);
         Box::pin(async move {
             let session = session_result?;
             let handle_raw = handle_raw?;
@@ -336,30 +341,28 @@ impl HsmBackend for SoftHsmBackend {
 
 // --- Private helpers for key handle encryption ---
 
-/// Encrypt a raw key handle bytes using AES-256-GCM.
-/// In production the AES key is retrieved from the platform secrets manager.
-/// Here we use a placeholder zero key for the skeleton — the real implementation
-/// reads from presig_encryption_key_ref in key_metadata.
-fn encrypt_handle(plaintext: &[u8]) -> (Vec<u8>, Vec<u8>) {
+/// Encrypt raw key handle bytes using AES-256-GCM with the provided key.
+/// The key is loaded from KMS_HANDLE_KEY at startup and injected via SoftHsmBackend.
+fn encrypt_handle(plaintext: &[u8], key_bytes: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
     use aes_gcm::aead::{Aead, KeyInit};
     use aes_gcm::{Aes256Gcm, Key, Nonce};
     use rand::RngCore;
 
     let mut nonce_bytes = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let key = Key::<Aes256Gcm>::from_slice(&[0u8; 32]); // placeholder zero key
+    let key = Key::<Aes256Gcm>::from_slice(key_bytes);
     let cipher = Aes256Gcm::new(key);
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ciphertext = cipher.encrypt(nonce, plaintext).unwrap_or_default();
     (ciphertext, nonce_bytes.to_vec())
 }
 
-/// Decrypt a key handle using AES-256-GCM.
-fn decrypt_handle(ciphertext: &[u8], nonce: &[u8]) -> Result<Vec<u8>, KmsError> {
+/// Decrypt a key handle using AES-256-GCM with the provided key.
+fn decrypt_handle(ciphertext: &[u8], nonce: &[u8], key_bytes: &[u8; 32]) -> Result<Vec<u8>, KmsError> {
     use aes_gcm::aead::{Aead, KeyInit};
     use aes_gcm::{Aes256Gcm, Key, Nonce};
 
-    let key = Key::<Aes256Gcm>::from_slice(&[0u8; 32]); // placeholder zero key
+    let key = Key::<Aes256Gcm>::from_slice(key_bytes);
     let cipher = Aes256Gcm::new(key);
     let nonce = Nonce::from_slice(nonce);
     cipher
