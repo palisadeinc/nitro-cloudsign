@@ -9,16 +9,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ErrEnclaveDebugMode is returned when the NSM reports that the enclave is
-// running in debug mode. Attestation documents produced in debug mode must
-// never be trusted: the PCR measurements are zeroed and the signing key is
-// the development key, not the production Nitro CA.
-//
-// HTTP handlers must translate this to 403 Forbidden with body:
-//
-//	{"attestation_unavailable":"enclave_debug_mode"}
-var ErrEnclaveDebugMode = errors.New("enclave is running in debug mode; attestation refused")
-
 // ErrNonceLength is returned when the nonce is not exactly 32 bytes.
 var ErrNonceLength = errors.New("attestation nonce must be exactly 32 bytes")
 
