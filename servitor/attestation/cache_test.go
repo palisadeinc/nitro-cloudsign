@@ -1,0 +1,204 @@
+package attestation_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/palisadeinc/nitro-cloudsign/servitor/attestation"
+)
+
+// ─── test helpers ─────────────────────────────────────────────────────────────
+
+// makeDoc returns a deterministic mock attestation document payload for tests.
+func makeDoc() []byte {
+	return []byte("MOCK:testdocument:pcr0hash")
+}
+
+// makeNonce returns a 32-byte nonce with all bytes set to b.
+func makeNonce(b byte) []byte {
+	n := make([]byte, 32)
+	for i := range n {
+		n[i] = b
+	}
+	return n
+}
+
+// ─── HP mode tests ────────────────────────────────────────────────────────────
+
+// TestAttestationCache_HP_CacheHit verifies that HP mode returns the same
+// document for 1,000 consecutive requests and sets cached=true after the
+// first fetch (SC-NEW-004: HP overhead ≤0.1ms/request on cache hit).
+func TestAttestationCache_HP_CacheHit(t *testing.T) {
+	doc := makeDoc()
+	mock := &attestation.MockNSMClient{Response: doc}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHighPerf)
+	nonce := makeNonce(0x10)
+
+	const requests = 1000
+	for i := 0; i < requests; i++ {
+		got, cached, err := cache.Get(context.Background(), nonce)
+		if err != nil {
+			t.Fatalf("request %d: unexpected error: %v", i, err)
+		}
+		if string(got) != string(doc) {
+			t.Fatalf("request %d: got wrong document", i)
+		}
+		if i == 0 && cached {
+			t.Error("first call must be a cache miss")
+		}
+		if i > 0 && !cached {
+			t.Errorf("request %d: expected cache hit, got miss", i)
+		}
+	}
+
+	// NSM must be called exactly once — all other 999 requests served from cache.
+	if mock.CallCount.Load() != 1 {
+		t.Errorf("HP mode: NSM call count = %d, want 1 for 1000 requests", mock.CallCount.Load())
+	}
+}
+
+// TestAttestationCache_HP_IsCached confirms IsCached reports correctly.
+func TestAttestationCache_HP_IsCached(t *testing.T) {
+	mock := &attestation.MockNSMClient{Response: makeDoc()}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHighPerf)
+	nonce := makeNonce(0x11)
+
+	if cache.IsCached() {
+		t.Error("cache should not be populated before first call")
+	}
+	_, _, err := cache.Get(context.Background(), nonce)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cache.IsCached() {
+		t.Error("cache should be populated after first call")
+	}
+}
+
+// TestAttestationCache_HP_Invalidate verifies that Invalidate discards the cached doc.
+func TestAttestationCache_HP_Invalidate(t *testing.T) {
+	mock := &attestation.MockNSMClient{Response: makeDoc()}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHighPerf)
+	nonce := makeNonce(0x12)
+
+	_, _, err := cache.Get(context.Background(), nonce)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cache.IsCached() {
+		t.Fatal("expected cache to be populated")
+	}
+
+	cache.Invalidate()
+	if cache.IsCached() {
+		t.Error("cache should be empty after Invalidate")
+	}
+
+	// Next call must fetch from NSM again (cache miss).
+	_, cached, err := cache.Get(context.Background(), nonce)
+	if err != nil {
+		t.Fatalf("unexpected error after Invalidate: %v", err)
+	}
+	if cached {
+		t.Error("post-Invalidate call must be a cache miss")
+	}
+	if mock.CallCount.Load() != 2 {
+		t.Errorf("expected 2 NSM calls after Invalidate, got %d", mock.CallCount.Load())
+	}
+}
+
+// ─── HV mode tests ────────────────────────────────────────────────────────────
+
+// TestAttestationCache_HV_AlwaysFresh verifies that HV mode calls NSM on
+// every request and never sets cached=true (SC-NEW-005).
+func TestAttestationCache_HV_AlwaysFresh(t *testing.T) {
+	doc := makeDoc()
+	mock := &attestation.MockNSMClient{Response: doc}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHotVault)
+	nonce := makeNonce(0x20)
+
+	const requests = 10
+	for i := 0; i < requests; i++ {
+		got, cached, err := cache.Get(context.Background(), nonce)
+		if err != nil {
+			t.Fatalf("request %d: unexpected error: %v", i, err)
+		}
+		if string(got) != string(doc) {
+			t.Fatalf("request %d: wrong document", i)
+		}
+		if cached {
+			t.Errorf("request %d: HV mode must never return cached=true", i)
+		}
+	}
+
+	if mock.CallCount.Load() != requests {
+		t.Errorf("HV mode: NSM call count = %d, want %d", mock.CallCount.Load(), requests)
+	}
+}
+
+// TestAttestationCache_HV_IsCachedAlwaysFalse verifies IsCached is always
+// false in HV mode.
+func TestAttestationCache_HV_IsCachedAlwaysFalse(t *testing.T) {
+	cache := attestation.NewAttestationCache(&attestation.MockNSMClient{Response: makeDoc()}, attestation.PerformanceModeHotVault)
+	if cache.IsCached() {
+		t.Error("IsCached must be false before any call in HV mode")
+	}
+	_, _, _ = cache.Get(context.Background(), makeNonce(0x21))
+	if cache.IsCached() {
+		t.Error("IsCached must always be false in HV mode")
+	}
+}
+
+// ─── Debug mode / error propagation tests ─────────────────────────────────────
+
+// TestAttestationCache_DebugModeRefusal verifies that debug-mode NSM errors
+// propagate through the cache layer without being swallowed.
+func TestAttestationCache_DebugModeRefusal(t *testing.T) {
+	for _, mode := range []attestation.PerformanceMode{
+		attestation.PerformanceModeHighPerf,
+		attestation.PerformanceModeHotVault,
+	} {
+		mock := &attestation.MockNSMClient{DebugMode: true}
+		cache := attestation.NewAttestationCache(mock, mode)
+
+		_, _, err := cache.Get(context.Background(), makeNonce(0x30))
+		if err == nil {
+			t.Fatalf("mode %d: expected ErrEnclaveDebugMode", mode)
+		}
+		if !errors.Is(err, attestation.ErrEnclaveDebugMode) {
+			t.Errorf("mode %d: got %v, want ErrEnclaveDebugMode", mode, err)
+		}
+	}
+}
+
+// ─── Concurrency test ─────────────────────────────────────────────────────────
+
+// TestAttestationCache_HP_ConcurrentSafety runs concurrent Get calls to
+// verify the cache is race-free (go test -race).
+func TestAttestationCache_HP_ConcurrentSafety(t *testing.T) {
+	mock := &attestation.MockNSMClient{Response: makeDoc()}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHighPerf)
+	nonce := makeNonce(0x40)
+
+	done := make(chan struct{}, 50)
+	for i := 0; i < 50; i++ {
+		go func() {
+			_, _, _ = cache.Get(context.Background(), nonce)
+			done <- struct{}{}
+		}()
+	}
+	timeout := time.After(5 * time.Second)
+	for i := 0; i < 50; i++ {
+		select {
+		case <-done:
+		case <-timeout:
+			t.Fatal("concurrent Get calls timed out")
+		}
+	}
+	// NSM should be called at most a handful of times (cache collapses contention).
+	if mock.CallCount.Load() > 5 {
+		t.Errorf("HP cache: NSM calls = %d, want ≤5 for 50 concurrent requests", mock.CallCount.Load())
+	}
+}
