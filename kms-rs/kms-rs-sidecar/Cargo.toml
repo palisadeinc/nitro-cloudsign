@@ -39,7 +39,7 @@ uuid = { version = "1", features = ["v4"] }
 # AES-GCM for key handle encryption
 aes-gcm = "0.10"
 rand = "0.8"
-# Hex encoding/decoding used in config (KMS_HANDLE_KEY is a 64-char hex string)
+# Hex encoding/decoding used in config (KMS_HANDLE_ENCRYPTION_KEY is a 64-char hex string)
 hex = "0.4"
 
 # Async utilities

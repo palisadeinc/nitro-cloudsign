@@ -49,7 +49,7 @@ pub struct SidecarConfig {
     pub softhsm2_pin: Option<String>,
 
     /// AES-256-GCM key used to encrypt key handles stored outside the HSM.
-    /// Loaded from KMS_HANDLE_KEY (64 lowercase hex chars = 32 bytes).
+    /// Loaded from KMS_HANDLE_ENCRYPTION_KEY (64 lowercase hex chars = 32 bytes).
     /// WARNING: key material — never log or include in error responses.
     ///
     /// This field uses a fixed-size array so the key bytes live in the struct
@@ -87,9 +87,9 @@ pub enum ConfigError {
     MissingSoftHsmSlot,
     #[error("SoftHSM2 backend requires KMS_SOFTHSM2_PIN")]
     MissingSoftHsmPin,
-    #[error("KMS_HANDLE_KEY is required: must be exactly 64 lowercase hex characters (32 bytes)")]
+    #[error("KMS_HANDLE_ENCRYPTION_KEY is required: must be exactly 64 lowercase hex characters (32 bytes)")]
     MissingHandleKey,
-    #[error("KMS_HANDLE_KEY is invalid: must be exactly 64 lowercase hex characters (32 bytes)")]
+    #[error("KMS_HANDLE_ENCRYPTION_KEY is invalid: must be exactly 64 lowercase hex characters (32 bytes)")]
     InvalidHandleKey,
 }
 
@@ -111,11 +111,11 @@ impl SidecarConfig {
             return Err(ConfigError::NonLoopbackAddr(sidecar_addr));
         }
 
-        // Load the handle encryption key from KMS_HANDLE_KEY (64 hex chars = 32 bytes).
+        // Load the handle encryption key from KMS_HANDLE_ENCRYPTION_KEY (64 hex chars = 32 bytes).
         // This key protects key handles stored outside the HSM; a hardcoded or zero key
         // provides no protection. A missing key is a hard startup failure (fail-closed).
         let handle_encryption_key = {
-            let hex_str = env::var("KMS_HANDLE_KEY").unwrap_or_default();
+            let hex_str = env::var("KMS_HANDLE_ENCRYPTION_KEY").unwrap_or_default();
             if hex_str.is_empty() {
                 return Err(ConfigError::MissingHandleKey);
             }

@@ -29,9 +29,9 @@ mod softhsm {
     /// All values are read from environment variables so the CI workflow can
     /// configure them without modifying source code.
     fn test_config() -> SidecarConfig {
-        // Use KMS_HANDLE_KEY from env, or a well-known test-only key (32 zero bytes).
+        // Use KMS_HANDLE_ENCRYPTION_KEY from env, or a well-known test-only key (32 zero bytes).
         // NEVER use a zero key outside of tests.
-        let handle_encryption_key = std::env::var("KMS_HANDLE_KEY")
+        let handle_encryption_key = std::env::var("KMS_HANDLE_ENCRYPTION_KEY")
             .ok()
             .and_then(|hex| {
                 let b = hex::decode(&hex).ok()?;

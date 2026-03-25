@@ -34,7 +34,7 @@ pub struct SoftHsmBackend {
     slot: Slot,
     pin: AuthPin,
     /// AES-256-GCM key used to encrypt/decrypt key handles.
-    /// Loaded from KMS_HANDLE_KEY at startup — never a hardcoded value.
+    /// Loaded from KMS_HANDLE_ENCRYPTION_KEY at startup — never a hardcoded value.
     handle_key: [u8; 32],
 }
 
@@ -438,7 +438,7 @@ impl HsmBackend for SoftHsmBackend {
 // --- Private helpers for key handle encryption ---
 
 /// Encrypt raw key handle bytes using AES-256-GCM with the provided key.
-/// The key is loaded from KMS_HANDLE_KEY at startup and injected via SoftHsmBackend.
+/// The key is loaded from KMS_HANDLE_ENCRYPTION_KEY at startup and injected via SoftHsmBackend.
 fn encrypt_handle(plaintext: &[u8], key_bytes: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
     use aes_gcm::aead::{Aead, KeyInit};
     use aes_gcm::{Aes256Gcm, Key, Nonce};
