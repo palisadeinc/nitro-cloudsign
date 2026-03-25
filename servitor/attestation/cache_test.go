@@ -3,6 +3,7 @@ package attestation_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -221,6 +222,83 @@ func TestAttestationCache_DebugModeRefusal(t *testing.T) {
 }
 
 // ─── Concurrency test ─────────────────────────────────────────────────────────
+
+// TestAttestationCache_HP_FetchError verifies that NSM errors in HP mode are
+// propagated correctly (getHP slow path error branch).
+func TestAttestationCache_HP_FetchError(t *testing.T) {
+	sentinel := errors.New("nsm unavailable")
+	mock := &attestation.MockNSMClient{Err: sentinel}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHighPerf)
+
+	_, _, err := cache.Get(context.Background(), makeNonce(0x50))
+	if err == nil {
+		t.Fatal("HP mode: expected error from NSM fetch failure")
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("HP mode: got %v, want sentinel error", err)
+	}
+}
+
+// TestAttestationCache_HV_FetchError verifies that NSM errors in HV mode are
+// propagated correctly (getHV error branch).
+func TestAttestationCache_HV_FetchError(t *testing.T) {
+	sentinel := errors.New("nsm device not found")
+	mock := &attestation.MockNSMClient{Err: sentinel}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHotVault)
+
+	_, _, err := cache.Get(context.Background(), makeNonce(0x60))
+	if err == nil {
+		t.Fatal("HV mode: expected error from NSM fetch failure")
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("HV mode: got %v, want sentinel error", err)
+	}
+}
+
+// TestAttestationCache_HV_ErrDocumentTooOld documents the ErrDocumentTooOld contract.
+// The code path (time.Since(before) > HVMaxAge) requires sleeping > 5 minutes which
+// is impractical in a unit test. We verify that ErrDocumentTooOld is a distinct sentinel
+// error that callers can detect with errors.Is.
+func TestAttestationCache_HV_ErrDocumentTooOld(t *testing.T) {
+	if attestation.ErrDocumentTooOld == nil {
+		t.Fatal("ErrDocumentTooOld must be a non-nil sentinel error")
+	}
+	// Confirm errors.Is works correctly with a wrapped form of the error.
+	wrapped := fmt.Errorf("outer: %w", attestation.ErrDocumentTooOld)
+	if !errors.Is(wrapped, attestation.ErrDocumentTooOld) {
+		t.Error("errors.Is must find ErrDocumentTooOld through wrapping")
+	}
+}
+
+// TestAttestationCache_HV_ErrDocumentTooOld_Branch triggers the getHV branch that
+// returns ErrDocumentTooOld when the fetch round-trip exceeds HVMaxAge.
+// It temporarily sets HVMaxAge to 1 nanosecond so any real function call exceeds it.
+func TestAttestationCache_HV_ErrDocumentTooOld_Branch(t *testing.T) {
+	old := attestation.HVMaxAge
+	attestation.HVMaxAge = 1 * time.Nanosecond
+	defer func() { attestation.HVMaxAge = old }()
+
+	mock := &attestation.MockNSMClient{Response: makeDoc()}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHotVault)
+
+	_, _, err := cache.Get(context.Background(), makeNonce(0x77))
+	if err == nil {
+		t.Fatal("expected ErrDocumentTooOld when HVMaxAge is tiny")
+	}
+	if !errors.Is(err, attestation.ErrDocumentTooOld) {
+		t.Errorf("expected ErrDocumentTooOld, got: %v", err)
+	}
+}
+
+// TestMockNSMClient_NilResponseNilErr exercises the branch where Response is nil
+// but Err is also nil — MockNSMClient must return a descriptive error.
+func TestMockNSMClient_NilResponseNilErr(t *testing.T) {
+	mock := &attestation.MockNSMClient{} // no Response, no Err
+	_, err := mock.GetAttestationDocument(context.Background(), makeNonce(0x78))
+	if err == nil {
+		t.Fatal("expected error from MockNSMClient with no response configured")
+	}
+}
 
 // TestAttestationCache_HP_ConcurrentSafety runs concurrent Get calls to
 // verify the cache is race-free (go test -race).

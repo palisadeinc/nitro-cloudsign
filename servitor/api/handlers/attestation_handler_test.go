@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,5 +162,28 @@ func TestAttestationHandler_MethodNotAllowed(t *testing.T) {
 
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", w.Code)
+	}
+}
+
+func TestAttestationHandler_NSMUnavailable(t *testing.T) {
+	// Use a mock that returns a non-debug error to trigger the 500 NSM_UNAVAILABLE path.
+	mock := &attestation.MockNSMClient{Err: errors.New("nsm device busy")}
+	cache := attestation.NewAttestationCache(mock, attestation.PerformanceModeHotVault)
+	h := NewAttestationHandler(cache)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/attest?nonce="+validNonce, nil)
+	w := httptest.NewRecorder()
+
+	h.Handler(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d; body: %s", w.Code, w.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("response is not valid JSON: %v", err)
+	}
+	if body["error"] != "NSM_UNAVAILABLE" {
+		t.Fatalf("expected NSM_UNAVAILABLE, got %q", body["error"])
 	}
 }

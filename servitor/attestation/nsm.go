@@ -68,5 +68,6 @@ const HPCacheMaxAge = 2*time.Hour + 50*time.Minute
 
 // HVMaxAge is the maximum acceptable staleness for a HOT_VAULT attestation document.
 // HV mode requires fresh attestation per request with at most 5-minute staleness.
-const HVMaxAge = 5 * time.Minute
+// Declared as var (not const) so tests can temporarily override it.
+var HVMaxAge = 5 * time.Minute
 
