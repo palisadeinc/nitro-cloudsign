@@ -14,6 +14,7 @@ package coldcluster
 
 import (
 	"context"
+	"encoding/binary"
 	"sync"
 
 	cold_cluster_v1 "github.com/palisadeinc/nitro-cloudsign/pkg/proto/cold_cluster/v1"
@@ -219,11 +220,13 @@ func DefaultNodeTestVectors(partyIndex int32) NodeTestVectors {
 	r2[7] = byte(20 * (partyIndex + 1))
 
 	// Round-3: 96-byte contribution: r(32) || W_i(32) || U_i(32), big-endian.
+	// Use uint32 encoding in the last 4 bytes of each 32-byte field to avoid
+	// byte overflow when partyIndex≥2 (e.g. 100*(2+1)=300 > 255).
 	const rScalar = 42
 	r3 := make([]byte, 96)
-	r3[31] = rScalar                            // r in bytes [0:32]
-	r3[32+31] = byte(100 * (partyIndex + 1))    // W_i in bytes [32:64]
-	r3[64+31] = byte(10 * (partyIndex + 1))     // U_i in bytes [64:96]
+	r3[31] = rScalar                                                                  // r in bytes [0:32]
+	binary.BigEndian.PutUint32(r3[32+28:32+32], uint32(100*(partyIndex+1)))           // W_i in bytes [32:64]
+	binary.BigEndian.PutUint32(r3[64+28:64+32], uint32(10*(partyIndex+1)))            // U_i in bytes [64:96]
 
 	return NodeTestVectors{
 		Round1Commitment:   commitment,

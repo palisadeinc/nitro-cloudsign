@@ -199,8 +199,13 @@ func (h *NodeHandler) SignRound(ctx context.Context, req *cold_cluster_v1.SignRo
 		return nil, status.Errorf(codes.Internal, "DKLS round %d: %v", req.RoundNumber, err)
 	}
 
-	// After round 3 the session is complete; clean up.
+	// After round 3 validate the contribution length and clean up the session.
 	if req.RoundNumber == 3 {
+		if err := validateRound3Contribution(contribution); err != nil {
+			h.dkls.Zeroize(sessionID)
+			h.removeSession(sessionID)
+			return nil, status.Errorf(codes.Internal, "round-3 contribution invalid: %v", err)
+		}
 		h.dkls.Zeroize(sessionID)
 		h.removeSession(sessionID)
 	}

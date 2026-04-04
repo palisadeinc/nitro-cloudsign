@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"time"
 
+	"github.com/palisadeinc/nitro-cloudsign/pkg/coldcluster"
 	"github.com/palisadeinc/nitro-cloudsign/servitor/api"
 	"github.com/palisadeinc/nitro-cloudsign/servitor/api/handlers"
 	log "github.com/sirupsen/logrus"
@@ -46,10 +49,24 @@ func run(ctx context.Context, config map[string]string, listen listenFunc) error
 	}
 
 	server := api.NewServer(handler)
-
-	// Start the server. api.Server.Start is non-blocking and starts http.Serve in goroutines.
 	server.Start(listener)
-	log.WithContext(ctx).WithField("address", listener.Addr().String()).Info("Server started and listening")
+	log.WithContext(ctx).WithField("address", listener.Addr().String()).Info("HTTP server started and listening")
+
+	// Start the ColdSigningNode gRPC server if configured.
+	var grpcServer *api.GRPCServer
+	if grpcPort, ok := config["COLD_CLUSTER_GRPC_PORT"]; ok && grpcPort != "" {
+		nh, err := buildNodeHandler(config)
+		if err != nil {
+			return fmt.Errorf("build cold cluster node handler: %w", err)
+		}
+		grpcListener, err := listen("tcp", ":"+grpcPort)
+		if err != nil {
+			return fmt.Errorf("error listening on grpc port %s: %w", grpcPort, err)
+		}
+		grpcServer = api.NewGRPCServer(nh)
+		grpcServer.Start(grpcListener)
+		log.WithContext(ctx).WithField("address", grpcListener.Addr().String()).Info("ColdSigningNode gRPC server started")
+	}
 
 	// Wait for context cancellation from the OS signal (e.g. CTRL+C) or other termination reason.
 	<-ctx.Done()
@@ -59,14 +76,60 @@ func run(ctx context.Context, config map[string]string, listen listenFunc) error
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()
 
-	// Perform graceful shutdown.
+	if grpcServer != nil {
+		grpcServer.Shutdown(shutdownCtx)
+	}
+
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		// This error means graceful shutdown failed (e.g., timeout exceeded).
 		return fmt.Errorf("server shutdown failed: %w", err)
 	}
 
 	log.WithContext(ctx).Info("Server shutdown completed successfully")
 	return nil
+}
+
+// buildNodeHandler constructs the ColdSigningNode gRPC handler from config.
+// Required config keys: COLD_CLUSTER_PARTY_INDEX, COLD_CLUSTER_APPROVAL_SECRET_HEX.
+// Optional: COLD_CLUSTER_NODE_TYPE (defaults to "NITRO").
+func buildNodeHandler(config map[string]string) (*coldcluster.NodeHandler, error) {
+	partyStr, ok := config["COLD_CLUSTER_PARTY_INDEX"]
+	if !ok || partyStr == "" {
+		return nil, fmt.Errorf("COLD_CLUSTER_PARTY_INDEX is required when COLD_CLUSTER_GRPC_PORT is set")
+	}
+	partyIdx64, err := strconv.ParseInt(partyStr, 10, 32)
+	if err != nil || partyIdx64 < 0 || partyIdx64 > 3 {
+		return nil, fmt.Errorf("COLD_CLUSTER_PARTY_INDEX must be 0–3, got %q", partyStr)
+	}
+
+	secretHex, ok := config["COLD_CLUSTER_APPROVAL_SECRET_HEX"]
+	if !ok || secretHex == "" {
+		return nil, fmt.Errorf("COLD_CLUSTER_APPROVAL_SECRET_HEX is required when COLD_CLUSTER_GRPC_PORT is set")
+	}
+	secret, err := hex.DecodeString(secretHex)
+	if err != nil {
+		return nil, fmt.Errorf("COLD_CLUSTER_APPROVAL_SECRET_HEX: %w", err)
+	}
+
+	// Determine node type: NITRO nodes use the NSM; BARE_METAL nodes do not.
+	nodeType := config["COLD_CLUSTER_NODE_TYPE"]
+	if nodeType == "" {
+		nodeType = "NITRO"
+	}
+
+	var nsm coldcluster.NSMClient
+	if nodeType == "NITRO" {
+		nsm = coldcluster.NewNSMClient()
+	}
+
+	// DKLS session manager: stub implementation.
+	// The real DKLS integration (using github.com/palisadeinc/dkls23) requires
+	// access to the enclave's key shard, which is provisioned by the servitor's
+	// existing key-management path.  The stub below satisfies the interface so
+	// the server starts; replace with the real implementation when integrating
+	// with the mpc library.
+	dkls := coldcluster.NewStubDKLSSessionManager()
+
+	return coldcluster.NewNodeHandler(int32(partyIdx64), nsm, dkls, secret), nil
 }
 
 func buildConfig() (map[string]string, error) {
@@ -105,6 +168,12 @@ func buildConfig() (map[string]string, error) {
 		signModeActive = "true"
 	}
 	config["SIGN_MODE_ACTIVE"] = signModeActive
+
+	// Cold cluster gRPC config — optional; server only starts if port is set.
+	config["COLD_CLUSTER_GRPC_PORT"], _ = os.LookupEnv("COLD_CLUSTER_GRPC_PORT")
+	config["COLD_CLUSTER_PARTY_INDEX"], _ = os.LookupEnv("COLD_CLUSTER_PARTY_INDEX")
+	config["COLD_CLUSTER_APPROVAL_SECRET_HEX"], _ = os.LookupEnv("COLD_CLUSTER_APPROVAL_SECRET_HEX")
+	config["COLD_CLUSTER_NODE_TYPE"], _ = os.LookupEnv("COLD_CLUSTER_NODE_TYPE")
 
 	return config, nil
 }

@@ -11,6 +11,13 @@ import (
 )
 
 func TestBuildConfig(t *testing.T) {
+	coldClusterDefaults := map[string]string{
+		"COLD_CLUSTER_GRPC_PORT":           "",
+		"COLD_CLUSTER_PARTY_INDEX":         "",
+		"COLD_CLUSTER_APPROVAL_SECRET_HEX": "",
+		"COLD_CLUSTER_NODE_TYPE":           "",
+	}
+
 	tests := []struct {
 		name        string
 		setupEnv    func(t *testing.T)
@@ -27,7 +34,7 @@ func TestBuildConfig(t *testing.T) {
 				t.Setenv("LOG_LEVEL", "debug")
 				t.Setenv("DB_ENCRYPTION_KEY_REF", "test_db_encryption_key_ref")
 			},
-			want: map[string]string{
+			want: mergeMap(map[string]string{
 				"PAIRING_KEY":           "test_pairing_key",
 				"DB_DATA_SOURCE":        "test_db_source",
 				"TSM_DB_DATA_SOURCE":    "test_tsm_db_source",
@@ -35,7 +42,7 @@ func TestBuildConfig(t *testing.T) {
 				"DB_DRIVER":             "postgres",
 				"SIGN_MODE_ACTIVE":      "true",
 				"DB_ENCRYPTION_KEY_REF": "test_db_encryption_key_ref",
-			},
+			}, coldClusterDefaults),
 			wantErr: false,
 		},
 		{
@@ -46,7 +53,7 @@ func TestBuildConfig(t *testing.T) {
 				t.Setenv("TSM_DB_DATA_SOURCE", "test_tsm_db_source")
 				t.Setenv("DB_ENCRYPTION_KEY_REF", "test_db_encryption_key_ref")
 			},
-			want: map[string]string{
+			want: mergeMap(map[string]string{
 				"PAIRING_KEY":           "test_pairing_key",
 				"DB_DATA_SOURCE":        "test_db_source",
 				"TSM_DB_DATA_SOURCE":    "test_tsm_db_source",
@@ -54,7 +61,7 @@ func TestBuildConfig(t *testing.T) {
 				"DB_DRIVER":             "postgres",
 				"SIGN_MODE_ACTIVE":      "true",
 				"DB_ENCRYPTION_KEY_REF": "test_db_encryption_key_ref",
-			},
+			}, coldClusterDefaults),
 			wantErr: false,
 		},
 		{
@@ -126,6 +133,19 @@ func TestBuildConfig(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mergeMap returns a new map containing all entries from both a and b.
+// Keys in b overwrite keys in a.
+func mergeMap(a, b map[string]string) map[string]string {
+	out := make(map[string]string, len(a)+len(b))
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
+	}
+	return out
 }
 
 func TestRun_SuccessfulStartupAndShutdown(t *testing.T) {
