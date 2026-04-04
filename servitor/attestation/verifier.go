@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"strings"
 )
 
 // ExpectedPCR holds the expected PCR values for an enclave image.
@@ -93,9 +94,13 @@ func (v *Verifier) verifyPCRs(pcrs map[int][]byte) []string {
 			errors = append(errors, fmt.Sprintf("PCR%d: missing", idx))
 			continue
 		}
-		if hex.EncodeToString(actual) != expected {
+		// Normalize to lowercase before comparing: AWS docs and nitro-cli
+		// output PCR values in uppercase hex, but hex.EncodeToString always
+		// produces lowercase. Comparing without normalization would cause a
+		// silent mismatch for any uppercase config value.
+		if hex.EncodeToString(actual) != strings.ToLower(expected) {
 			errors = append(errors, fmt.Sprintf("PCR%d: mismatch (got %s, want %s)",
-				idx, hex.EncodeToString(actual), expected))
+				idx, hex.EncodeToString(actual), strings.ToLower(expected)))
 		}
 	}
 	return errors

@@ -49,7 +49,7 @@ func (c *nsmClient) GetAttestationDocument(ctx context.Context, nonce []byte) ([
 	}
 
 	// Build a minimal CBOR-encoded NSM request:
-	//   { "Attestation": { "user_data": nonce } }
+	//   { "Attestation": { "nonce": nonce } }
 	// We encode manually to avoid pulling in a CBOR dependency at this layer.
 	req, err := encodeNSMAttestationRequest(nonce)
 	if err != nil {
@@ -94,16 +94,21 @@ func (c *nsmClient) GetAttestationDocument(ctx context.Context, nonce []byte) ([
 
 // encodeNSMAttestationRequest produces the minimal CBOR map for:
 //
-//	{ 1: { 0: nonce } }   (integer-key CBOR map; matches NSM wire format)
+//	{ "Attestation": { "nonce": nonce } }   (text-key CBOR map; matches NSM wire format)
+//
+// The NSM API has separate nonce, user_data, and public_key fields. The nonce
+// field is the one used for replay prevention and is checked by verifiers via
+// doc.Nonce. Placing it in user_data would populate doc.UserData instead and
+// silently break all replay-attack protection.
 //
 // This is intentionally hand-rolled to avoid a CBOR library dependency in the
 // lowest layer of the attestation stack.
 func encodeNSMAttestationRequest(nonce []byte) ([]byte, error) {
-	// CBOR encoding for { "Attestation": { "user_data": nonce } }
+	// CBOR encoding for { "Attestation": { "nonce": nonce } }
 	// Using text-key CBOR map format expected by the NSM kernel driver.
-	// Structure: map(1) { text("Attestation"): map(1) { text("user_data"): bstr(nonce) } }
+	// Structure: map(1) { text("Attestation"): map(1) { text("nonce"): bstr(nonce) } }
 	inner := cborTextKeyMap(map[string][]byte{
-		"user_data": nonce,
+		"nonce": nonce,
 	})
 	outer := cborTextKeyBytesMap(map[string][]byte{
 		"Attestation": inner,
@@ -114,8 +119,10 @@ func encodeNSMAttestationRequest(nonce []byte) ([]byte, error) {
 // cborTextKeyMap encodes map<string, bytes> as CBOR { text: bytes }.
 func cborTextKeyMap(m map[string][]byte) []byte {
 	buf := make([]byte, 0, 64)
-	// map header (1 item)
-	buf = append(buf, byte(0xa0|len(m)))
+	// map header — use cborUint (major type 5) so lengths ≥ 24 are correctly
+	// encoded as multi-byte CBOR rather than being silently truncated by the
+	// 0xa0|len single-byte form which only covers values 0–23.
+	buf = append(buf, cborUint(5, uint64(len(m)))...)
 	for k, v := range m {
 		buf = append(buf, cborText(k)...)
 		buf = append(buf, cborBytes(v)...)
@@ -126,7 +133,10 @@ func cborTextKeyMap(m map[string][]byte) []byte {
 // cborTextKeyBytesMap encodes map<string, bytes> as CBOR { text: bytes }.
 func cborTextKeyBytesMap(m map[string][]byte) []byte {
 	buf := make([]byte, 0, 128)
-	buf = append(buf, byte(0xa0|len(m)))
+	// map header — use cborUint (major type 5) so lengths ≥ 24 are correctly
+	// encoded as multi-byte CBOR rather than being silently truncated by the
+	// 0xa0|len single-byte form which only covers values 0–23.
+	buf = append(buf, cborUint(5, uint64(len(m)))...)
 	for k, v := range m {
 		buf = append(buf, cborText(k)...)
 		buf = append(buf, cborBytes(v)...)

@@ -431,7 +431,7 @@ func TestExtractAttestationDocument_ValidDocument(t *testing.T) {
 
 // ─── encodeNSMAttestationRequest ─────────────────────────────────────────────
 
-func TestEncodeNSMAttestationRequest_ContainsUserData(t *testing.T) {
+func TestEncodeNSMAttestationRequest_ContainsNonce(t *testing.T) {
 	nonce := make([]byte, 32)
 	for i := range nonce {
 		nonce[i] = byte(i)
@@ -443,10 +443,17 @@ func TestEncodeNSMAttestationRequest_ContainsUserData(t *testing.T) {
 	if len(encoded) == 0 {
 		t.Fatal("encodeNSMAttestationRequest: empty output")
 	}
-	// The encoded map should contain the "user_data" key as a CBOR text string.
+	// The NSM API requires the nonce to be in the "nonce" field for replay
+	// prevention. The verifier checks doc.Nonce; placing it in "user_data"
+	// would populate doc.UserData instead and silently break replay protection.
+	nonceKey := cborText("nonce")
+	if !containsSubslice(encoded, nonceKey) {
+		t.Error("encodeNSMAttestationRequest: missing 'nonce' key in output")
+	}
+	// "user_data" must NOT be present — placing the nonce there was the bug.
 	userDataKey := cborText("user_data")
-	if !containsSubslice(encoded, userDataKey) {
-		t.Error("encodeNSMAttestationRequest: missing 'user_data' key in output")
+	if containsSubslice(encoded, userDataKey) {
+		t.Error("encodeNSMAttestationRequest: 'user_data' key must not be used for replay nonce")
 	}
 	// The encoded map should contain the "Attestation" key.
 	attestKey := cborText("Attestation")
