@@ -39,7 +39,11 @@ func TestMockNode_GRPCServer_FullProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Logf("conn.Close: %v", err)
+		}
+	})
 
 	client := cold_cluster_v1.NewColdSigningNodeClient(conn)
 	ctx := context.Background()
