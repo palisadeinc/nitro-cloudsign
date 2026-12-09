@@ -4,7 +4,8 @@ set -e
 set -u
 set -o pipefail
 
-source ./variables.sh
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/variables.sh"
 
 sudo yum install -y socat
 

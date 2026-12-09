@@ -1,71 +1,43 @@
 # CloudSign Nitro
 
-Collection of tools and configuration required to run cloud sign inside AWS Nitro.
+This repository hosts customer-facing tools and configuration formats for running
+CloudSign in an AWS Nitro enclave. New development uses the Go module
+`github.com/palisadeinc/nitro-cloudsign/v2`.
 
-# Compatibility
+The root module is being prepared for the `cloudsignctl` host tool and the sealed
+configuration format. This revision contains the module skeleton; it does not
+ship a new command or replace an existing deployment.
 
-| Servitor Version | Cloud Sign Version |
-| ---------------- | ------------------ |
-| 1.0.2            | 1.9.2              |
-| 1.0.1            | 1.9.1              |
+## Existing servitor users
 
-# Setup
+The servitor, setup scripts, networking helper and their Go module are preserved
+in [`legacy/`](legacy/README.md). Run the legacy setup instructions from that
+directory. Scripts that pull an image require an explicit image repository;
+obtain that value from your deployment configuration.
 
-```
-                                             ┌────────────┐
-                                             │            │
-                                             │  servitor  │     ┌────────────┐
-                                             │            │     │            │
-┌───────────────────────────────────────┐    └──────▲─────┘     │  Palisade  │
-│                     AWS Nitro Enclave │           │           │            │
-│                                       │           │           └──────▲─────┘
-│                                       │           │                  │
-│    ┌─────────────┐      ┌─────────┐   │      ┌────┼────┐             │
-│    │             │      │         │   │      │         │             │
-│    │  CloudSign  ┼──────►  proxy  ┼───┼──────►  proxy  ┼─────────────┤
-│    │             │      │         │   │      │         │             │
-│    └─────────────┘      └─────────┘   │      └─────────┘             │
-│                                       │                              │
-│                                       │                   ┌──────────▼──────────┐
-└───────────────────────────────────────┘                   │  Postgres Database  │
-                                                            └─────────────────────┘
+Existing [v1.0.x releases](https://github.com/palisadeinc/nitro-cloudsign/releases)
+and their download URLs remain unchanged. Those versions belong to the servitor
+flow. New root-module releases use version 2, with pre-release versions until beta.
+
+## Development
+
+Use Go 1.26.11 or newer for the root module:
+
+```sh
+go test -race ./...
+CGO_ENABLED=0 go build ./...
 ```
 
-The proxy used is tools/service/tacos.service. The linux/amd64 binary is embedded as tools/tacos.
-Servitor is a golang binary in servitor/ directory.
+The legacy module has its own dependencies and tests:
 
-# EC2 Setup
-
-Use m5.xlarge EC2 Instance with Amazon Linux 2023 AMI.
-
-Configure Docker:
-
-```shell
-sudo yum install -y docker
-sudo systemctl enable docker --now
-sudo usermod -aG docker ssm-user
-newgrp docker  # Activate without relogin
+```sh
+cd legacy
+go test -race ./...
+CGO_ENABLED=0 go build -o dist/servitor ./servitor
 ```
 
-Setup AWS Nitro:
+CI checks lint and race tests for each module. The root workflow also runs every
+fuzz target for a short interval and builds without cgo for Linux and macOS on
+amd64 and arm64. Legacy release artifacts keep the servitor's existing names.
 
-```shell
-sudo dnf install -y aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel
-sudo usermod -aG ne ssm-user
-newgrp ne
-```
-
-Ensure Nitro allocator `/etc/nitro_enclaves/allocator.yaml` has allocated at least 1G memory and 2 CPU Cores. Make sure you restart the nitro-enclaves-allocator service if you made any modifications in this file.
-
-Ensure Nitro version is 1.4+.
-
-```shell
-nitro-cli --version  # Should show v1.3+
-```
-
-Start nitro allocator services:
-
-```shell
-sudo systemctl enable nitro-enclaves-allocator docker
-sudo systemctl restart nitro-enclaves-allocator
-```
+See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
