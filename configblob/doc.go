@@ -55,6 +55,7 @@
 // Only tsmType "legacy" is accepted;
 // in-process "palisade" MPC is refused. API addresses must be absolute HTTPS
 // URLs without user credentials, query or fragment and are never normalized.
+// Explicit API ports above 65535 are refused; an omitted port uses HTTPS's default.
 // Pairing identity, client, Auth0 hostname and audience must be present. An
 // empty clientSecret is valid for a paired device; this package cannot know
 // whether the device has already paired.

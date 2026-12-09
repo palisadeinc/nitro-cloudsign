@@ -87,6 +87,8 @@ func invalidConfigs() map[string]func(*Config) {
 		"api credentials": func(c *Config) { c.APIAddress = "https://user:secret@api.example.com" },
 		"api fragment":    func(c *Config) { c.APIAddress = "https://api.example.com/#x" },
 		"api query":       func(c *Config) { c.APIAddress = "https://api.example.com/?x=y" },
+		"api port range":  func(c *Config) { c.APIAddress = "https://api.example.com:65536" },
+		"api huge port":   func(c *Config) { c.APIAddress = "https://api.example.com:99999999999999999999" },
 	}
 }
 
@@ -328,6 +330,21 @@ func TestSealRejectsInvalidUTF8(t *testing.T) {
 	_, err := Seal(t.Context(), c, k)
 	require.Error(t, err)
 	require.Zero(t, k.wraps)
+}
+
+func TestAPIPortBoundaries(t *testing.T) {
+	for _, address := range []string{"https://api.example.com", "https://api.example.com:1", "https://api.example.com:443", "https://api.example.com:65535"} {
+		t.Run(address, func(t *testing.T) {
+			c := validConfig()
+			c.APIAddress = address
+			k := &keyService{t: t}
+			blob, err := Seal(t.Context(), c, k)
+			require.NoError(t, err)
+			got, err := Open(t.Context(), blob, k)
+			require.NoError(t, err)
+			require.Equal(t, c, got)
+		})
+	}
 }
 
 func TestDatabasePortBoundaries(t *testing.T) {
