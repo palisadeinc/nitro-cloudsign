@@ -4,9 +4,31 @@ This repository hosts customer-facing tools and configuration formats for runnin
 CloudSign in an AWS Nitro enclave. New development uses the Go module
 `github.com/palisadeinc/nitro-cloudsign/v2`.
 
-The root module is being prepared for the `cloudsignctl` host tool and the sealed
-configuration format. This revision contains the module skeleton; it does not
-ship a new command or replace an existing deployment.
+The root module provides the `configblob` package and the thin `cloudsignctl seal`
+command. It validates and seals a configuration using the administrator's AWS
+credentials. The enclave application supplies an attested key unwrapper when
+opening the blob; boot and deployment integration are outside this module.
+
+## Seal a configuration
+
+Build from the root and supply one complete JSON document on stdin, without a
+trailing newline:
+
+```sh
+CGO_ENABLED=0 go build -o dist/cloudsignctl ./cmd/cloudsignctl
+umask 077
+./dist/cloudsignctl seal < config.json > config.blob
+```
+
+Use the output only if the command exits successfully. Protect the plaintext
+file and avoid putting its contents in shell arguments or logs. The command
+uses the normal AWS SDK credential chain and derives the region from the KMS
+key ARN in the configuration. It accepts no configuration override flags.
+
+See the [package documentation](configblob/doc.go) for the exact version-1 wire
+format, required plaintext fields, size limits and consumer contract. Both
+JSON layers use strict decoding; the command writes only the sealed blob to
+stdout and reports a generic failure to stderr.
 
 ## Existing servitor users
 
