@@ -1,0 +1,97 @@
+name: Legacy servitor CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [created]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: legacy
+
+jobs:
+  lint:
+    name: Legacy lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: legacy/go.sum
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.15.0
+          working-directory: legacy
+      - run: go vet ./...
+  test:
+    name: Legacy race tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: legacy/go.sum
+      - run: go test -race ./...
+  vulnerability-check:
+    name: Legacy vulnerability check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: legacy/go.sum
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+  build:
+    name: Legacy build (linux/amd64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: legacy/go.sum
+      - name: Build servitor and checksum
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          version=${RELEASE_TAG:-$(git rev-parse --short HEAD)}
+          binary="servitor-linux-amd64-${version}"
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w -X main.Version=${version}" -o "dist/${binary}" ./servitor
+          (cd dist && sha256sum "$binary" > "${binary}.sha256")
+          echo "BINARY_NAME=${binary}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ env.BINARY_NAME }}
+          path: legacy/dist/*
+          if-no-files-found: error
+  release:
+    name: Legacy release assets
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v1.0.')
+    needs: [lint, test, vulnerability-check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Download and upload servitor artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh run download "$RUN_ID" --name "servitor-linux-amd64-${RELEASE_TAG}" --dir dist
+          gh release upload "$RELEASE_TAG" "dist/servitor-linux-amd64-${RELEASE_TAG}" "dist/servitor-linux-amd64-${RELEASE_TAG}.sha256"
