@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
 	"time"
 
@@ -18,13 +17,10 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 
 	err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, adminWrapper)
 	cancel()
-	stop()
 	if err != nil {
 		// SDK/provider error text may contain request data. Keep stderr generic.
 		fmt.Fprintln(os.Stderr, "cloudsignctl: use seal with strict config JSON on stdin; failed to validate, seal, or write config")

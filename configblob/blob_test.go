@@ -129,6 +129,17 @@ func TestValidateBeforeSealAndAfterOpen(t *testing.T) {
 		"postgres://user:password@db:5432/db/path?sslmode=verify-full",
 		"postgres://user:password@db:5432/db?sslmode=verify%2Dfull",
 		"postgres://user:password@db:5432/db?sslmode=VERIFY-FULL",
+		"postgres://user:password@db.example.com,other.example.com:5432/db?sslmode=verify-full",
+		"postgres://user:password@,db.example.com:5432/db?sslmode=verify-full",
+		"postgres://user:password@db.example.com,:5432/db?sslmode=verify-full",
+		"postgres://user:password@db.example.com,,other.example.com:5432/db?sslmode=verify-full",
+		"postgres://user:password@,:5432/db?sslmode=verify-full",
+		"postgres://user:password@db:0/db?sslmode=verify-full",
+		"postgres://user:password@db:65536/db?sslmode=verify-full",
+		"postgres://user:password@db:99999999999999999999/db?sslmode=verify-full",
+		"postgres://user@first.example.com:5432,other.example.com@db.example.com:5432/db?sslmode=verify-full",
+		"postgres://user:pa@ss@db.example.com:5432/db?sslmode=verify-full",
+		"postgres://us@er:password@db.example.com:5432/db?sslmode=verify-full",
 	)
 	for _, field := range []string{"db", "tsm_db"} {
 		for _, dsn := range dsns {
@@ -317,6 +328,38 @@ func TestSealRejectsInvalidUTF8(t *testing.T) {
 	_, err := Seal(t.Context(), c, k)
 	require.Error(t, err)
 	require.Zero(t, k.wraps)
+}
+
+func TestDatabasePortBoundaries(t *testing.T) {
+	for _, port := range []string{"1", "65535"} {
+		t.Run(port, func(t *testing.T) {
+			c := validConfig()
+			c.DBDataSource = "postgres://user:password@db.example.com:" + port + "/db?sslmode=verify-full"
+			c.TSMDBDataSource = c.DBDataSource
+			k := &keyService{t: t}
+			blob, err := Seal(t.Context(), c, k)
+			require.NoError(t, err)
+			got, err := Open(t.Context(), blob, k)
+			require.NoError(t, err)
+			require.Equal(t, c, got)
+		})
+	}
+}
+
+func TestDatabaseEscapedCredentials(t *testing.T) {
+	for _, credentials := range []string{"user:p%40ss", "user%40name:p%40ss"} {
+		t.Run(credentials, func(t *testing.T) {
+			c := validConfig()
+			c.DBDataSource = "postgres://" + credentials + "@db.example.com:5432/db?sslmode=verify-full"
+			c.TSMDBDataSource = c.DBDataSource
+			k := &keyService{t: t}
+			blob, err := Seal(t.Context(), c, k)
+			require.NoError(t, err)
+			got, err := Open(t.Context(), blob, k)
+			require.NoError(t, err)
+			require.Equal(t, c, got)
+		})
+	}
 }
 
 func TestOpenRejectsNonStringBinaryFields(t *testing.T) {

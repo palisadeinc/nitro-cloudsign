@@ -48,8 +48,11 @@
 //
 // Validation runs before Seal calls KMS and again after Open authenticates the
 // plaintext. Both database URLs must be exactly the verify-full form accepted
-// by the enclave store; keyword DSNs, fragments, extra or duplicate parameters
-// and weaker TLS modes are refused. Only tsmType "legacy" is accepted;
+// by the enclave store, with one explicit host and a port from 1 through 65535.
+// Host lists, keyword DSNs, fragments, extra or duplicate parameters and weaker
+// TLS modes are refused. The userinfo separator must be the only raw @;
+// credentials containing @ must percent-encode it as %40.
+// Only tsmType "legacy" is accepted;
 // in-process "palisade" MPC is refused. API addresses must be absolute HTTPS
 // URLs without user credentials, query or fragment and are never normalized.
 // Pairing identity, client, Auth0 hostname and audience must be present. An

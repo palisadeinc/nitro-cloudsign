@@ -112,7 +112,7 @@ func validAPIAddress(s string) bool {
 // Require the complete supported URL shape and inspect the parsed URL too.
 // A substring match could mistake credentials or a fragment for TLS settings.
 func verifiesDatabaseServer(dataSource string) bool {
-	if !databaseURLPattern.MatchString(dataSource) {
+	if !databaseURLPattern.MatchString(dataSource) || strings.Count(dataSource, "@") != 1 {
 		return false
 	}
 	parsed, err := url.Parse(dataSource)
@@ -122,7 +122,14 @@ func verifiesDatabaseServer(dataSource string) bool {
 	if _, hasPassword := parsed.User.Password(); !hasPassword {
 		return false
 	}
-	return parsed.Hostname() != "" && parsed.Port() != "" && databaseNamePath.MatchString(parsed.Path) && parsed.RawQuery == "sslmode=verify-full" && parsed.Fragment == "" && parsed.RawFragment == "" && !strings.HasSuffix(dataSource, "#")
+	if parsed.Hostname() == "" || strings.Contains(parsed.Hostname(), ",") {
+		return false
+	}
+	port, err := strconv.ParseUint(parsed.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return false
+	}
+	return databaseNamePath.MatchString(parsed.Path) && parsed.RawQuery == "sslmode=verify-full" && parsed.Fragment == "" && parsed.RawFragment == "" && !strings.HasSuffix(dataSource, "#")
 }
 
 // DecodeConfig strictly decodes and validates a plaintext provisioning document.
