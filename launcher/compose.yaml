@@ -1,12 +1,21 @@
 services:
   launcher:
     image: ${CLOUDSIGN_LAUNCHER_IMAGE:?Set CLOUDSIGN_LAUNCHER_IMAGE to the launcher image}
+    user: "65532:65532"
+    group_add:
+      - "${CLOUDSIGN_NE_GID:?Set CLOUDSIGN_NE_GID to the host ne group number}"
+    cap_drop:
+      - ALL
+    read_only: true
     network_mode: bridge
     devices:
       - /dev/nitro_enclaves:/dev/nitro_enclaves
       - /dev/vsock:/dev/vsock
     security_opt:
+      - no-new-privileges:true
       - seccomp=./seccomp-vsock.json
+    tmpfs:
+      - /var/log/nitro_enclaves:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=65532,gid=65532
     volumes:
       - type: bind
         source: /run/nitro_enclaves

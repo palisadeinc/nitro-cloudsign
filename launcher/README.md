@@ -25,8 +25,9 @@ for its first report, drains for up to 50 seconds, then restarts it. A
 3. Run the following in a root shell on the fresh host. The reference host
    uses Docker Engine 25.0.18 and Nitro CLI 1.5.3. The allocator settings
    below reserve exactly the launcher's request, leaving two vCPUs for the
-   parent. Use a dedicated host because the supervisor terminates visible
-   stale enclaves on startup.
+   parent. Use a dedicated host. The supervisor can terminate stale enclaves
+   created by its own UID. A stale enclave owned by another UID must be
+   stopped by its owner or a host administrator before starting the launcher.
 
    ```sh
    (
@@ -82,11 +83,12 @@ for its first report, drains for up to 50 seconds, then restarts it. A
 
 Place `compose.yaml` and `seccomp-vsock.json` together on the host. From that
 directory, set `CLOUDSIGN_LAUNCHER_IMAGE` to the image reference supplied with
-your release, or to a locally loaded test image. Export it in each shell that
-runs Compose.
+your release, or to a locally loaded test image. Read the host’s numeric `ne`
+group after installing the Nitro CLI. Export both variables in each Compose shell.
 
 ```sh
 export CLOUDSIGN_LAUNCHER_IMAGE='your-launcher-image:your-tag'
+export CLOUDSIGN_NE_GID=$(getent group ne | cut -d: -f3)
 docker compose config --quiet
 docker compose up -d
 docker compose ps
@@ -94,12 +96,19 @@ nitro-cli describe-enclaves
 docker compose logs --tail 100 launcher
 ```
 
-With a bootable EIF, expect one launcher container and one enclave. The container runs as root
-with Docker's default capabilities and bridge network. Root can use the two
-devices and the control sockets without configuring a host-specific group ID.
-The read-write bind mount makes the Nitro control sockets visible to the host
-CLI and to a replacement launcher. Only the allocator and the launcher should
-manage enclave resources on this host.
+With a bootable EIF, expect one launcher container and one enclave. The
+launcher runs as UID and GID 65532. The host’s supplementary `ne` group grants
+access to the Nitro device and shared control sockets. The root filesystem
+is read-only, all capabilities are dropped and privilege escalation is disabled.
+The CLI writes its control sockets to the host bind mount and its diagnostic
+files to a private 4 MiB memory filesystem at `/var/log/nitro_enclaves`.
+The image sets `RUST_LOG=warn` so routine status polls do not fill this
+mount. If repeated errors fill it, copy the diagnostics with
+`docker compose cp launcher:/var/log/nitro_enclaves ./nitro-diagnostics`,
+address the error and schedule a graceful stop/start to clear the mount.
+Those files disappear when the container stops. The shared control directory
+lets the host CLI and a replacement launcher inspect the enclave. Only the
+allocator and launcher should manage enclave resources on this dedicated host.
 
 The launcher writes JSON events to stderr. The embedded network library
 interleaves plain text, including disconnect messages, on the same stream.
@@ -113,6 +122,9 @@ To run without Compose, use the same image variable and profile directory:
 ```sh
 docker run -d --name cloudsign-launcher \
   --network bridge --restart unless-stopped --stop-timeout 60 \
+  --user 65532:65532 --group-add "${CLOUDSIGN_NE_GID:?Set CLOUDSIGN_NE_GID}" \
+  --cap-drop ALL --read-only --security-opt no-new-privileges:true \
+  --tmpfs /var/log/nitro_enclaves:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=65532,gid=65532 \
   --device /dev/nitro_enclaves --device /dev/vsock \
   --security-opt "seccomp=$PWD/seccomp-vsock.json" \
   --mount type=bind,source=/run/nitro_enclaves,target=/run/nitro_enclaves \
@@ -135,6 +147,35 @@ a reboot and restarts it after an unexpected process exit. An explicitly
 stopped launcher stays stopped across reboots until you start it. An operator
 `docker kill` cuts the enclave off immediately and can leave the container
 stopped. Use the matching start command to recover.
+
+## Upgrading
+
+1. Record the immutable pull digest of the currently running release. Run
+   the following before pulling anything, and save the `name@sha256:…` entry
+   that matches the supplied release. A tag can move to a different image.
+
+   ```sh
+   image_id=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q launcher)")
+   docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image_id"
+   ```
+
+   Drain active signing work and run `docker compose stop launcher`. Keep other writers to both
+   databases stopped until the snapshots finish.
+2. Take a restorable snapshot of **both** the CloudSign database
+   (`dbDataSource`) and the TSM database (`tsmDbDataSource`) at this same
+   stopped point. Record both snapshot IDs with the old image digest.
+   A release that upgrades `tsm-node` can change the stored database format.
+   Rolling back that release requires restoring both databases.
+3. Set `CLOUDSIGN_LAUNCHER_IMAGE` to the new release reference and run
+   `docker compose pull launcher`, then `docker compose up -d launcher`.
+   Compose recreates the container with the new image. Check
+   `docker compose ps`, the launcher logs and `nitro-cli describe-enclaves`
+   before resuming signing.
+4. If a `tsm-node` upgrade must be rolled back, stop the launcher and other
+   database writers, restore the two matching snapshots, set
+   `CLOUDSIGN_LAUNCHER_IMAGE` back to the recorded immutable digest and run
+   `docker compose up -d launcher`. Restoring removes writes made since the
+   snapshots.
 
 ## Seccomp profile
 
