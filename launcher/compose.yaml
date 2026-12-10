@@ -1,0 +1,22 @@
+services:
+  launcher:
+    image: ${CLOUDSIGN_LAUNCHER_IMAGE:?Set CLOUDSIGN_LAUNCHER_IMAGE to the launcher image}
+    network_mode: bridge
+    devices:
+      - /dev/nitro_enclaves:/dev/nitro_enclaves
+      - /dev/vsock:/dev/vsock
+    security_opt:
+      - seccomp=./seccomp-vsock.json
+    volumes:
+      - type: bind
+        source: /run/nitro_enclaves
+        target: /run/nitro_enclaves
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
