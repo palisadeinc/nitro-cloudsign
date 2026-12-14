@@ -9,6 +9,8 @@ command. It validates and seals a configuration using the administrator's AWS
 credentials. The enclave application supplies an attested key unwrapper when
 opening the blob; boot and deployment integration are outside this module.
 
+[CloudSign Nitro setup and operations](docs/cloudsign-nitro.md)
+
 ## Seal a configuration
 
 Build from the root and supply one complete JSON document on stdin, without a

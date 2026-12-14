@@ -127,3 +127,39 @@ func TestRunRejectsOtherCommandsBeforeReadingInput(t *testing.T) {
 		})
 	}
 }
+
+func TestSealReissue(t *testing.T) {
+	for _, args := range [][]string{
+		{"seal", "--previous-sequence", "1"},
+		{"seal", "--previous-sequence", "1", "--paired"},
+	} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			key := &wrappingKey{}
+			var sealed bytes.Buffer
+			factory := func(context.Context, string) (configblob.KeyWrapper, error) { return key, nil }
+			require.NoError(t, run(t.Context(), args, bytes.NewReader(inputConfig(t)), &sealed, factory))
+			config, err := configblob.Open(t.Context(), sealed.Bytes(), key)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, config.Sequence)
+			if len(args) == 4 {
+				require.Empty(t, config.Pairing.ClientSecret)
+			} else {
+				require.Equal(t, "secret", config.Pairing.ClientSecret)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"seal", "--paired"}, {"seal", "--previous-sequence", "0"},
+		{"seal", "--previous-sequence", "18446744073709551615"},
+	} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			var sealed bytes.Buffer
+			factory := func(context.Context, string) (configblob.KeyWrapper, error) {
+				t.Fatal("invalid reissue initialized KMS")
+				return nil, nil
+			}
+			require.Error(t, run(t.Context(), args, bytes.NewReader(inputConfig(t)), &sealed, factory))
+			require.Empty(t, sealed.Bytes())
+		})
+	}
+}

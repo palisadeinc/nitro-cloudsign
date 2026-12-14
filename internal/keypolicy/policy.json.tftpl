@@ -1,0 +1,380 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AdministerKey",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${administrator}"
+      },
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:PutKeyPolicy",
+        "kms:EnableKey",
+        "kms:DisableKey",
+        "kms:EnableKeyRotation",
+        "kms:DisableKeyRotation",
+        "kms:GetKeyRotationStatus",
+        "kms:ListKeyRotations",
+        "kms:RotateKeyOnDemand",
+        "kms:UpdateKeyDescription",
+        "kms:TagResource",
+        "kms:UntagResource",
+        "kms:ListResourceTags",
+        "kms:ScheduleKeyDeletion",
+        "kms:CancelKeyDeletion",
+        "kms:ListGrants",
+        "kms:RevokeGrant"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NoInstanceAdministration",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:PutKeyPolicy",
+        "kms:EnableKey",
+        "kms:DisableKey",
+        "kms:EnableKeyRotation",
+        "kms:DisableKeyRotation",
+        "kms:RotateKeyOnDemand",
+        "kms:UpdateKeyDescription",
+        "kms:TagResource",
+        "kms:UntagResource",
+        "kms:ScheduleKeyDeletion",
+        "kms:CancelKeyDeletion",
+        "kms:RevokeGrant",
+        "kms:ReplicateKey",
+        "kms:UpdatePrimaryRegion"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnEquals": {
+          "aws:PrincipalArn": "${instance_role}"
+        }
+      }
+    },
+    {
+      "Sid": "NoGrantsOrAlternateCryptography",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:CreateGrant",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:GenerateDataKeyPair*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OnlyProvisionerMayEncrypt",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "${provisioner}"
+        }
+      }
+    },
+    {
+      "Sid": "EncryptOnlyForConfig",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-config-blob-key"
+        }
+      }
+    },
+    {
+      "Sid": "EncryptWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "SealConfig",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${provisioner}"
+      },
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-config-blob-key"
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "OnlyInstanceMayUseAttestedOperations",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "${instance_role}"
+        }
+      }
+    },
+    {
+      "Sid": "RequireApprovedCertificate",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR8": ${certificates}
+        }
+      }
+    },
+    {
+      "Sid": "RequireInstanceRoleMeasurement",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR3": "${pcr3}"
+        }
+      }
+    },
+%{ if strict_mode }
+  {
+    "Sid": "RequirePCR0",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ],
+    "Resource": "*",
+    "Condition": {
+      "StringNotEqualsIgnoreCase": {
+        "kms:RecipientAttestation:PCR0": "${pcr0}"
+      }
+    }
+  },
+  {
+    "Sid": "RequirePCR1",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ],
+    "Resource": "*",
+    "Condition": {
+      "StringNotEqualsIgnoreCase": {
+        "kms:RecipientAttestation:PCR1": "${pcr1}"
+      }
+    }
+  },
+  {
+    "Sid": "RequirePCR2",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey"
+    ],
+    "Resource": "*",
+    "Condition": {
+      "StringNotEqualsIgnoreCase": {
+        "kms:RecipientAttestation:PCR2": "${pcr2}"
+      }
+    }
+  },
+%{ endif }
+    {
+      "Sid": "DecryptOnlyConfigOrStore",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "kms:EncryptionContext:purpose": [
+            "cloudsign-config-blob-key",
+            "cloudsign-store-data-key"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DecryptWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "GenerateOnlyStoreOrFingerprint",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "kms:EncryptionContext:purpose": [
+            "cloudsign-store-data-key",
+            "cloudsign-device-fingerprint"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "StoreDataKeyWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-store-data-key"
+        },
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "FingerprintMustBePresent",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint"
+        },
+        "Null": {
+          "kms:EncryptionContext:public_key_hash": "true"
+        }
+      }
+    },
+    {
+      "Sid": "FingerprintMustBeNonempty",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint",
+          "kms:EncryptionContext:public_key_hash": ""
+        }
+      }
+    },
+    {
+      "Sid": "FingerprintWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint"
+        },
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": [
+            "purpose",
+            "public_key_hash"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "OpenConfigOrStore",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${instance_role}"
+      },
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": [
+            "cloudsign-config-blob-key",
+            "cloudsign-store-data-key"
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "CreateStoreKey",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${instance_role}"
+      },
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-store-data-key"
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "AnnounceDevice",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${instance_role}"
+      },
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint"
+        },
+        "Null": {
+          "kms:EncryptionContext:public_key_hash": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": [
+            "purpose",
+            "public_key_hash"
+          ]
+        }
+      }
+    }
+  ]
+}
