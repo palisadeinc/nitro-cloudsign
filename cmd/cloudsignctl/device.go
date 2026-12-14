@@ -292,12 +292,22 @@ func lookupTrail(ctx context.Context, cfg aws.Config, check deviceCheck) ([]trai
 	}
 }
 
-func deviceVerifyCommand(ctx context.Context, args []string, input io.Reader, output, status io.Writer) error {
+type deviceLookup func(context.Context, deviceCheck) ([]trailEvent, error)
+
+func lookupDeviceEvents(ctx context.Context, check deviceCheck) ([]trailEvent, error) {
+	cfg, err := loadAdminConfig(ctx, check.location.region)
+	if err != nil {
+		return nil, errors.New("cannot configure administrator AWS credentials")
+	}
+	return lookupTrail(ctx, cfg, check)
+}
+
+func deviceVerifyCommand(ctx context.Context, args []string, input io.Reader, output, status io.Writer, lookup deviceLookup) error {
 	check, err := parseDeviceArgs(args)
 	if err != nil {
 		return err
 	}
-	if err := runDeviceVerify(ctx, check, input, output, status); err != nil {
+	if err := runDeviceVerify(ctx, check, input, output, status, lookup); err != nil {
 		return fmt.Errorf("%w. Do not approve the device", err)
 	}
 	return nil
@@ -334,7 +344,7 @@ func parseDeviceArgs(args []string) (deviceCheck, error) {
 	return check, nil
 }
 
-func runDeviceVerify(ctx context.Context, check deviceCheck, input io.Reader, output, status io.Writer) error {
+func runDeviceVerify(ctx context.Context, check deviceCheck, input io.Reader, output, status io.Writer, lookup deviceLookup) error {
 	if err := readJSON(input, &check.policy, 32<<10); err != nil {
 		return errors.New("device verify requires policy inputs as JSON on stdin")
 	}
@@ -344,11 +354,7 @@ func runDeviceVerify(ctx context.Context, check deviceCheck, input io.Reader, ou
 	if err := check.location.checkRole(check.policy.InstanceRole); err != nil {
 		return err
 	}
-	cfg, err := loadAdminConfig(ctx, check.location.region)
-	if err != nil {
-		return errors.New("cannot configure administrator AWS credentials")
-	}
-	events, err := lookupTrail(ctx, cfg, check)
+	events, err := lookup(ctx, check)
 	if err != nil {
 		return err
 	}
@@ -366,7 +372,7 @@ func (check deviceCheck) verifyAndReport(events []trailEvent, output, status io.
 			return err
 		}
 	}
-	_, err = fmt.Fprintf(status, "Verified CloudTrail event %s at %s. Found %d denied calls for the role session in the boot window.\n",
+	_, err = fmt.Fprintf(status, "Verified CloudTrail event %s at %s. Found %d denied probe calls for the role session in the boot window.\n",
 		result.event.ID, result.event.Time.UTC().Format(time.RFC3339), result.denied)
 	if err == nil && result.sameTick {
 		_, err = fmt.Fprintln(status, "CloudTrail cannot show the order of calls recorded in the same second.")

@@ -97,6 +97,7 @@ func TestDeviceVerifyRecordedShape(t *testing.T) {
 		}
 		for _, tc := range []struct{ name, operation, module, code, want string }{
 			{"unattested", "Decrypt", "", "", "successful Decrypt without"},
+			{"unattested data key", "GenerateDataKey", "", "", "successful GenerateDataKey without"},
 			{"other enclave", "GenerateDataKey", instance + "-enc2", "", "successful GenerateDataKey from another enclave"},
 			{"policy change", "PutKeyPolicy", "", "", "successful PutKeyPolicy by the instance role session"},
 			{"denial", "PutKeyPolicy", "", "AccessDeniedException", "denied non-probe call PutKeyPolicy"},
@@ -135,7 +136,7 @@ func TestDeviceVerifyRecordedShape(t *testing.T) {
 			var stdout, status bytes.Buffer
 			require.NoError(t, check.verifyAndReport(events[:len(events)-1], &stdout, &status))
 			require.Equal(t, strings.Repeat("ab", 32)+"\n", stdout.String())
-			require.Contains(t, status.String(), "Found 12 denied calls")
+			require.Contains(t, status.String(), "Found 12 denied probe calls")
 			require.NotContains(t, status.String(), "Warning:")
 			stdout.Reset()
 			status.Reset()
@@ -181,6 +182,31 @@ func TestDeviceVerifyRecordedShape(t *testing.T) {
 	}
 }
 
+func TestDeviceVerifyDispatchStreams(t *testing.T) {
+	data, err := os.ReadFile("testdata/cloudtrail-boot.json")
+	require.NoError(t, err)
+	var events []trailEvent
+	require.NoError(t, json.Unmarshal(data, &events))
+	denied := events[1]
+	denied.ID = "00000000-0000-4000-8000-000000000008"
+	denied.Name = "PutKeyPolicy"
+	lookup := func(context.Context, deviceCheck) ([]trailEvent, error) {
+		return append(events, denied), nil
+	}
+
+	input, err := json.Marshal(examplePolicy())
+	require.NoError(t, err)
+	args := []string{"device", "verify", "--key-arn", exampleKey,
+		"--enclave-id", events[0].Details.Recipient.Module,
+		"--start", "2026-01-01T00:00:01Z", "--end", "2026-01-01T00:00:03Z"}
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, dispatch(t.Context(), args, bytes.NewReader(input), &stdout, &stderr, lookup))
+	require.Equal(t, strings.Repeat("ab", 32)+"\n", stdout.String())
+	require.Equal(t, "Warning: denied non-probe call PutKeyPolicy (event "+denied.ID+" at 2026-01-01T00:00:02Z). Re-run policy check before approving.\n"+
+		"Verified CloudTrail event "+events[0].ID+" at 2026-01-01T00:00:02Z. Found 4 denied probe calls for the role session in the boot window.\n"+
+		"CloudTrail cannot show the order of calls recorded in the same second.\n", stderr.String())
+}
+
 func TestDeviceVerifyArguments(t *testing.T) {
 	args := []string{"--key-arn", exampleKey, "--enclave-id", "i-0123456789abcdef0-enc1", "--start", "2026-01-01T00:00:01Z", "--end", "2026-01-01T00:00:03Z"}
 	for _, tc := range []struct {
@@ -191,7 +217,7 @@ func TestDeviceVerifyArguments(t *testing.T) {
 	} {
 		bad := append([]string{}, args...)
 		bad[tc.index] = tc.value
-		err := deviceVerifyCommand(t.Context(), bad, strings.NewReader(""), io.Discard, io.Discard)
+		err := deviceVerifyCommand(t.Context(), bad, strings.NewReader(""), io.Discard, io.Discard, lookupDeviceEvents)
 		require.ErrorContains(t, err, tc.reason)
 		require.NotContains(t, err.Error(), "Do not approve")
 	}
@@ -199,13 +225,13 @@ func TestDeviceVerifyArguments(t *testing.T) {
 	require.NoError(t, err)
 	_, err = parseDeviceArgs(append(args, "--public-key-hash", strings.Repeat("ab", 32)))
 	require.ErrorContains(t, err, "usage:")
-	err = dispatch(t.Context(), []string{"device", "verify"}, strings.NewReader(""), io.Discard, io.Discard)
+	err = dispatch(t.Context(), []string{"device", "verify"}, strings.NewReader(""), io.Discard, io.Discard, lookupDeviceEvents)
 	require.ErrorContains(t, err, "usage:")
 	require.NotContains(t, err.Error(), "Do not approve")
 	ctx, cancel := context.WithTimeout(t.Context(), 0)
 	defer cancel()
 	var stdout bytes.Buffer
-	err = dispatch(ctx, append([]string{"device", "verify"}, args...), strings.NewReader("bad"), &stdout, io.Discard)
+	err = dispatch(ctx, append([]string{"device", "verify"}, args...), strings.NewReader("bad"), &stdout, io.Discard, lookupDeviceEvents)
 	require.Empty(t, stdout.String())
 	require.ErrorContains(t, err, "JSON on stdin. Do not approve the device")
 }

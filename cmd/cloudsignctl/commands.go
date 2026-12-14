@@ -10,7 +10,7 @@ import (
 	"github.com/palisadeinc/nitro-cloudsign/v2/internal/keypolicy"
 )
 
-func dispatch(ctx context.Context, args []string, input io.Reader, output, status io.Writer) error {
+func dispatch(ctx context.Context, args []string, input io.Reader, output, status io.Writer, lookup deviceLookup) error {
 	switch {
 	case len(args) > 0 && args[0] == "seal":
 		return sealCommand(ctx, args, input, output, status, adminWrapper)
@@ -19,7 +19,7 @@ func dispatch(ctx context.Context, args []string, input io.Reader, output, statu
 	case len(args) >= 2 && args[0] == "policy" && args[1] == "check":
 		return policyCheckCommand(ctx, args[2:], input, output)
 	case len(args) >= 2 && args[0] == "device" && args[1] == "verify":
-		return deviceVerifyCommand(ctx, args[2:], input, output, status)
+		return deviceVerifyCommand(ctx, args[2:], input, output, status, lookup)
 	case len(args) > 0 && args[0] == "preflight":
 		return hostPreflight(ctx, args[1:], output)
 	default:

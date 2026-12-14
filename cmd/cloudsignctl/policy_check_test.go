@@ -53,7 +53,7 @@ func TestPolicyCommands(t *testing.T) {
 	input, err := json.Marshal(parameters)
 	require.NoError(t, err)
 	var output bytes.Buffer
-	require.NoError(t, dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, io.Discard))
+	require.NoError(t, dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, io.Discard, lookupDeviceEvents))
 	good := recordedKey{policy: output.String(), ramError: &types.NotFoundException{}, metadata: types.KeyMetadata{
 		Arn: aws.String(exampleKey), KeySpec: types.KeySpecSymmetricDefault, KeyUsage: types.KeyUsageTypeEncryptDecrypt, MultiRegion: aws.Bool(false),
 		KeyManager: types.KeyManagerTypeCustomer, KeyState: types.KeyStateEnabled, Origin: types.OriginTypeAwsKms,
@@ -154,7 +154,7 @@ func TestPolicyCheckArguments(t *testing.T) {
 		{[]string{exampleKey}, `{"instance_role":"arn:aws-cn:iam::123456789012:role/signer"}`, "key's account"},
 	} {
 		var out bytes.Buffer
-		err := dispatch(t.Context(), append([]string{"policy", "check"}, tc.args...), strings.NewReader(tc.input), &out, io.Discard)
+		err := dispatch(t.Context(), append([]string{"policy", "check"}, tc.args...), strings.NewReader(tc.input), &out, io.Discard, lookupDeviceEvents)
 		require.ErrorContains(t, err, tc.reason)
 		require.Empty(t, out.String())
 	}

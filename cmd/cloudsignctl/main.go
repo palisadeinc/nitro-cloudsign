@@ -18,7 +18,7 @@ import (
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 
-	err := dispatch(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	err := dispatch(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, lookupDeviceEvents)
 	cancel()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cloudsignctl:", err)
