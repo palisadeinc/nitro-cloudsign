@@ -15,47 +15,67 @@ each additional quorum and size the parent for the remaining workload.
 Reserve resources for just one enclave. The enclave uses
 `192.168.127.0/24` internally. Check for overlapping destinations.
 
-Use a dedicated PostgreSQL server for each signer. Sepior names share
-databases by quorum ID, so two members of a quorum collide on a shared
-server. Create the CloudSign metadata and TSM connection databases and a
-database user with the privileges needed to migrate the metadata schema and
-create quorum share databases. Start with empty signer storage. Use RDS,
-or a PostgreSQL server whose certificate chains to the RDS CA bundle that
-the image ships. Certificates under a private CA are unsupported. Make the
-server require TLS. Use its certificate hostname in both connection
-strings and end each URL in `?sslmode=verify-full`.
+Use a dedicated PostgreSQL server for each signer. Sepior, the signing
+engine, names its share databases by quorum ID. Two members of one quorum
+would collide on a shared server. Create an empty metadata database
+(`dbDataSource`) and an empty database for the initial Sepior connection
+(`tsmDbDataSource`). Give the database user permission to migrate the
+metadata schema and create Sepior share databases on that server.
+Use RDS or a server whose certificate chains to the image's RDS CA bundle.
+Require TLS, use the certificate hostname in both connection strings and
+end each URL in `?sslmode=verify-full`.
 
-Allow egress from the host to the PostgreSQL hostname and port, the
-Palisade API and GraphQL endpoints, your Auth0 tenant, the assigned broker,
-and AWS KMS in the key's region. The API hostname starts with `api` or
-`api-` followed by a suffix. CloudSign derives the GraphQL hostname from
-it and uses that domain for the lifetime of the blob. Host preparation
-also needs package and image download access, DNS, and access to EC2
-read APIs for preflight. Keep PostgreSQL and the host's management and
-monitoring interfaces private.
+Allow the following outbound connections from the host. Substitute your
+deployment's domain, region and ports. Include DNS to your resolver
+(UDP and TCP 53) and package and image downloads during setup. Keep the
+database, management interfaces and health port private.
 
-Build the command on an administrator workstation and build the copy you
-will take to the host for that host's Linux architecture.
+| Destination | TCP port | How to identify it |
+| --- | --- | --- |
+| PostgreSQL | 5432 by default | Host and port in each database URL |
+| HTTPS API | 443 | Host of `apiAddress`, such as `api.example.com` |
+| GraphQL over WSS | 443 | Replace the first label's `api` with `graphql`, keeping the suffix and domain, such as `graphql-test.example.com` for `api-test.example.com` |
+| Auth0 over HTTPS | 443 | `auth0Domain` in the decoded pairing key |
+| Amazon MQ over AMQPS | 5671 | Ask the platform operator for the assigned broker hostname before enforcing the allowlist. The signer receives it as `mqCredentials.host` from `GET /v2/devices/credentials` at runtime. |
+| KMS over HTTPS | 443 | `kms.<region>.amazonaws.com` in the key's region |
+| EC2 over HTTPS | 443 | `ec2.<region>.amazonaws.com` in the host's region for preflight |
+
+From the repository root on your workstation, build the local command
+and a host copy. Substitute `arm64` for `amd64` for a Graviton host.
+Keep this shell open for the workstation steps. Choose a fresh directory outside the checkout for each signer. Replace
+`signer` in the path below with its unique name.
 
 ```sh
 CGO_ENABLED=0 go build -o cloudsignctl ./cmd/cloudsignctl
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o cloudsignctl-linux ./cmd/cloudsignctl
+CTL="$PWD/cloudsignctl"
+umask 077
+SIGNER_DIR="$HOME/cloudsign/signer"
+mkdir -p "$SIGNER_DIR"
 ```
 
-On the administrator workstation use your own credentials for `seal`,
-`policy`, and `device verify`. The host role must lack `kms:Encrypt`
-because that permission would let the host create a config the enclave
-accepts. The CLI disables instance metadata credential fallback for
-administrator commands. Run only `preflight` on the signer host. It uses
-the instance role for EC2 configuration reads.
+Use the provisioner's credentials for `seal`, the key administrator's
+for `policy check` and an identity with `cloudtrail:LookupEvents` for
+`device verify`. Rendering a policy works offline. These workstation
+commands disable instance metadata credentials. Giving the host
+`kms:Encrypt` would let it forge an accepted config. Transfer only
+`cloudsignctl-linux` to the host for `preflight`.
 
 ## Create the key, role and instance
 
 Use [the reference Terraform](../examples/terraform) once for each signer.
 Provide a private subnet, security groups, an architecture-matching AMI,
-an alert email address, and a unique name. Enable CloudTrail write
-management events in the key's region, including KMS events. The example
-notifies the confirmed email subscriber when the key policy changes or a
-grant is created. Confirm the subscription before relying on it.
+an alert email address, and a unique name. Enable CloudTrail read and
+write management events in the key's region and include KMS events.
+Write events alone miss the cryptographic calls and denied probes.
+Confirm the SNS subscription for alerts on policy changes, new grants,
+disabling the key and scheduling deletion. Destroying the whole example
+can remove the alert before the key enters its deletion window.
+
+The administrator who deploys the example can silence its alerts, and
+the mailbox owner can unsubscribe. For independent monitoring, put the
+rule and topic under a separate security role or account and restrict
+the administrator's access to those resources.
 
 Use three distinct identities. The key administrator manages the key
 and its policy and is the identity you use to apply Terraform. Give that
@@ -66,8 +86,24 @@ database control-plane permissions. For host access, use your own private
 management channel and keep database and KMS permissions out of that
 channel's role permissions.
 
-Set the example variables in a local `terraform.tfvars`, following
-[variables.tf](../examples/terraform/variables.tf). Compute
+Save your settings in `examples/terraform/terraform.tfvars`. Replace
+the sample identifiers, email address and measurement placeholders
+using [variables.tf](../examples/terraform/variables.tf).
+
+```hcl
+region             = "eu-west-2"
+name               = "signer"
+administrator_arn  = "arn:aws:iam::123456789012:role/administrator"
+provisioner_arn    = "arn:aws:iam::123456789012:role/provisioner"
+instance_role_pcr3 = "<role measurement>"
+certificate_pcr8   = ["<approved certificate measurement>"]
+ami_id             = "<host AMI>"
+subnet_id          = "<private subnet>"
+security_group_ids = ["<host security group>"]
+alert_email        = "alerts@example.com"
+```
+
+Compute
 `instance_role_pcr3` from the ARN Terraform will create. The example
 creates a pathless role with the name you set in `name`. Build that ARN
 using your partition and account and set `ROLE_ARN` to it first.
@@ -77,7 +113,8 @@ using your partition and account and set `ROLE_ARN` to it first.
   openssl dgst -sha384
 ```
 
-Enter the 96 hex digits as `instance_role_pcr3`. Enter the approved release
+Copy only the 96 hex digits after the equals sign as `instance_role_pcr3`.
+Enter the approved release
 certificate measurement as the first entry in `certificate_pcr8`. The
 default pins PCR8 and PCR3. To approve each individual build, set
 `strict_measurements` to its published PCR0, PCR1 and PCR2.
@@ -91,55 +128,83 @@ terraform -chdir=examples/terraform validate
 ```
 
 Apply with the key administrator role. Review the plan and confirm it
-when Terraform prompts. Record both outputs with the signer.
+when Terraform prompts. Record the key ARN, instance role ARN and
+instance ID with the signer. Export the policy inputs again after
+each policy change.
 
 ```sh
 terraform -chdir=examples/terraform apply
 KEY_ARN="$(terraform -chdir=examples/terraform output -raw key_arn)"
 ROLE_ARN="$(terraform -chdir=examples/terraform output -raw instance_role_arn)"
+terraform -chdir=examples/terraform output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
 ```
 
-Create a local `policy-inputs.json` using these fields.
-
-| Field | Value |
-| --- | --- |
-| `administrator` | Key administrator role ARN |
-| `provisioner` | Provisioner role or user ARN |
-| `instance_role` | Instance role ARN |
-| `certificates` | List of approved PCR8 values |
-| `strict_measurements` | Optional list of PCR0, PCR1, PCR2 in that order |
-
-Set `KEY_ARN` from the provisioning record. On the workstation run the
-following commands. The first writes a policy document. The second
-compares it with the live key policy and checks for grants and KMS
-allows in the role's identity policies. The read credentials need
+On the workstation, use the key administrator role for the live check.
+Only that role can read this key under the example policy. It needs
 KMS DescribeKey, GetKeyPolicy and ListGrants, and IAM GetRole,
 ListRolePolicies, GetRolePolicy, ListAttachedRolePolicies, GetPolicy and
-GetPolicyVersion. Resolve a failed check before proceeding.
+GetPolicyVersion. The rendered `policy.json` is for review only.
+Terraform installs the policy. The checker derives PCR3 from the
+exported role ARN, so a wrong manually entered PCR3 fails comparison.
 
 ```sh
-./cloudsignctl policy render < policy-inputs.json > policy.json
-./cloudsignctl policy check "$KEY_ARN" < policy-inputs.json
+cd "$SIGNER_DIR"
+"$CTL" policy render < policy-inputs.json > policy.json
+"$CTL" policy check "$KEY_ARN" < policy-inputs.json
 ```
 
-The policy uses explicit denies. Each measurement has its own deny
-so a request must meet every pin. A request without attestation also
-hits those denies. The cryptographic statements enforce the following.
+Continue only on success.
 
-| Operation | Principal and required context |
+```text
+Key policy matches, no grants found, and no KMS allows found in the instance role's identity policies.
+```
+
+### Review the key policy
+
+Each measurement has its own explicit deny, so every pin must match.
+Requests without attestation fail these checks. The policy has no root
+grant or network-based allow. Keep the key private. An additional
+`AWS_RAM` policy can grant administrative access and causes the check
+to fail. Use a single-Region key with key material generated by KMS.
+A multi-Region replica has its own policy and can decrypt ciphertext
+from the primary.
+
+| Statement | Purpose |
 | --- | --- |
-| Encrypt | Provisioner only, with `purpose=cloudsign-config-blob-key` |
-| Decrypt | Attested instance role, with `purpose=cloudsign-config-blob-key` or `purpose=cloudsign-store-data-key` |
-| GenerateDataKey for the store | Attested instance role, with `purpose=cloudsign-store-data-key` |
-| GenerateDataKey to announce the device | Attested instance role, with `purpose=cloudsign-device-fingerprint` and a `public_key_hash` |
-| ReEncrypt in either direction, CreateGrant, and other data-key variants | Denied for every principal |
+| `AdministerKey` | Lets the administrator manage the key, policy, rotation and grants. Anyone who can change the policy can extract the protected data. |
+| `NoInstanceAdministration` | Blocks the host from changing the policy, tags, rotation or key lifecycle, including replication and changing the primary region. |
+| `NoGrantsOrAlternateCryptography` | Denies everyone grant creation, re-encryption in either direction, key-pair generation and data keys without plaintext. |
+| `OnlyProvisionerMayEncrypt` | Denies Encrypt to every other principal. |
+| `EncryptOnlyForConfig` | Blocks Encrypt if the config purpose is absent or different. |
+| `EncryptWithNoExtraContextKeys` | Limits Encrypt context fields to `purpose`. |
+| `SealConfig` | Lets the provisioner wrap a config key with `purpose=cloudsign-config-blob-key`. |
+| `OnlyInstanceMayUseAttestedOperations` | Reserves Decrypt and GenerateDataKey for the instance role. |
+| `RequireApprovedCertificate` | Requires a signing certificate matching an approved PCR8. |
+| `RequireInstanceRoleMeasurement` | Requires the instance role's PCR3. |
+| `RequirePCR0` | In strict mode, pins the enclave image. |
+| `RequirePCR1` | In strict mode, pins the kernel and bootstrap. |
+| `RequirePCR2` | In strict mode, pins the application. |
+| `DecryptOnlyConfigOrStore` | Rejects a missing or unrelated decryption purpose. |
+| `DecryptWithNoExtraContextKeys` | Limits Decrypt context fields to `purpose`. |
+| `GenerateOnlyStoreOrFingerprint` | Rejects data-key generation outside store setup and fingerprint announcement. |
+| `StoreDataKeyWithNoExtraContextKeys` | Limits store key generation context fields to `purpose`. |
+| `FingerprintMustBePresent` | Requires the `public_key_hash` field for an announcement. |
+| `FingerprintMustBeNonempty` | Rejects an empty fingerprint even when the field exists. |
+| `FingerprintWithNoExtraContextKeys` | Rejects any field besides `purpose` and `public_key_hash` on an announcement. |
+| `OpenConfigOrStore` | Lets the attested instance decrypt keys under `cloudsign-config-blob-key` or `cloudsign-store-data-key`. |
+| `CreateStoreKey` | Lets it generate a key with `purpose=cloudsign-store-data-key`. |
+| `AnnounceDevice` | Lets it record the device hash through GenerateDataKey with `purpose=cloudsign-device-fingerprint`. |
 
-The instance role is denied policy changes, tagging and key deletion.
-The policy has no account root grant or network-based allow.
-Use single-Region keys since a multi-Region replica has its own policy
-and can decrypt ciphertext from the primary. Whoever can change this
-policy can extract what the key protects. Keep the administrator role
-separate and investigate every alert.
+Protect the sole administrator role because deleting it can leave you
+unable to repair the policy through IAM. Recreating the instance role
+under its old name changes its principal ID, so have the administrator
+reapply the policy and run `policy check` before restarting. Disabling
+the key blocks new starts until re-enabled, and deletion after the
+30-day waiting period permanently loses access to the encrypted store.
+
+The example leaves automatic KMS rotation off so the key administrator
+can set the schedule under your organization's rotation policy. KMS
+rotation leaves the store data key in place.
 
 The enclave tests its routes and credentials by making four unattested
 calls after each attested key release. A VPC endpoint or session policy
@@ -155,8 +220,9 @@ approval, anyone with that secret can pair another signer as this device.
 Protect it, verify the fingerprint before approval and re-issue the blob
 without the secret afterwards.
 
-Save the key as `pairing.key` in a private directory on the workstation.
-Decode it there and keep both files off the host.
+Save the key as `pairing.key` in `$SIGNER_DIR` on the workstation.
+Decode it there and keep both files off the host. Run all workstation
+config commands from this directory.
 
 ```sh
 umask 077
@@ -197,53 +263,58 @@ blobs. Save the edited example as `config.edit.json`.
 }
 ```
 
-With the provisioner's credentials, seal the config. A successful command
-writes the encrypted envelope. Retain the key ARN and sequence in the
+After every edit, strip trailing newlines as shown below. Any bytes
+after the final brace cause a decoding error. Seal as the provisioner.
+A successful command writes the encrypted envelope. Retain the key ARN and sequence in the
 administrator's record. Transfer the sealed blob to the host and keep the
 plaintext on the workstation in protected storage.
 
 ```sh
 printf '%s' "$(cat config.edit.json)" > config.json
-./cloudsignctl seal < config.json > config.blob.new && mv config.blob.new config.blob
+"$CTL" seal < config.json > config.blob.new && mv config.blob.new config.blob
 ```
 
 ## Prepare the host and start the launcher
 
 Follow the [launcher host preparation](../launcher/README.md#prepare-the-host)
-for Docker, Nitro CLI, the allocator and the seccomp profile. Keep the
-distribution's allocator configuration and set its CPU and memory values
-for your signer. The instance settings must require IMDSv2 tokens and set
+for Docker, Nitro CLI, the allocator and the seccomp profile. Use the
+allocator file shown there with the CPU and memory values for your signer.
+The instance settings must require IMDSv2 tokens and set
 the metadata response hop limit to 2 so tokens can reach the launcher
 across the Docker bridge.
 
-Run preflight on the Linux host before starting. It uses the instance
-role for `ec2:DescribeInstances` and `ec2:DescribeInstanceTypes`.
-Success names the host type and reservation. A failure identifies the
-fault to address before starting.
+Run preflight as root on the Linux host before starting the launcher.
+It uses the instance role for `ec2:DescribeInstances` and `ec2:DescribeInstanceTypes`.
+For example, success prints `c6i.xlarge is ready for one 2-vCPU, 1024-MiB enclave.`
+Resolve any reported fault before starting.
 
 ```sh
-./cloudsignctl preflight --cpus 2 --memory-mib 1024
+./cloudsignctl-linux preflight --cpus 2 --memory-mib 1024
 ```
 
 For a release with the config and health channels, use the
 [signer Compose file](../examples/compose.yaml) or the equivalent Docker
 command below. Place the Compose file and
-[`seccomp-vsock.json`](../launcher/seccomp-vsock.json) together. Set
-`CLOUDSIGN_LAUNCHER_IMAGE` to the release image for your architecture
-and `CLOUDSIGN_NE_GID` to the host's numeric `ne` group. Both launch
+[`seccomp-vsock.json`](../launcher/seccomp-vsock.json) together. Both launch
 methods give the container access to the Nitro and vsock devices and
 sockets, allow AF_VSOCK through seccomp, and allow at least 60 seconds
 for a stop. They expose health only on the host loopback interface.
 Select one method per host.
 
-From that directory, install the encrypted blob as root. The mounted
-file needs to be readable by the launcher's group (65532).
+In a root shell there, set `RELEASE_IMAGE` to the release image reference
+for this architecture. Export it and the numeric `ne` group ID. Install
+the blob for the launcher's group (65532). The size check succeeds
+silently for a nonempty file of at most 65536 bytes.
 
 ```sh
+export CLOUDSIGN_LAUNCHER_IMAGE="$RELEASE_IMAGE"
+export CLOUDSIGN_NE_GID="$(getent group ne | cut -d: -f3)"
 install -o root -g 65532 -m 0440 /path/to/sealed-output ./config.blob
 test -s ./config.blob && test "$(wc -c < ./config.blob)" -le 65536
 ```
 
+[Verify the release](#verify-a-release-upgrade-or-roll-back) in a
+separate directory, then return to the directory containing the blob.
 Start one enclave. Use a clock synchronized to UTC and record the start
 immediately before launching so the window includes the first KMS calls.
 For Compose, validate the resolved settings first.
@@ -272,11 +343,19 @@ docker run -d --name cloudsign-launcher \
   "$CLOUDSIGN_LAUNCHER_IMAGE"
 ```
 
-The launcher reads the mounted blob at /opt/cloudsign/config.blob before
+The launcher reads the mounted blob at `/opt/cloudsign/config.blob` before
 each enclave start. With the release channels in place, look for
 `awaiting_approval` on the first successful boot and `ready` after approval
 and warm-up. A `RUNNING` entry from the Nitro CLI confirms enclave boot only.
 A test image without state reports is restarted after the first-report wait.
+
+For a release with state reporting, inspect readiness locally. With
+Compose, the second command shows the latest launcher messages.
+
+```sh
+curl -s http://127.0.0.1:8000/readiness
+docker compose logs --tail 100 launcher
+```
 
 ## Verify and approve the device
 
@@ -295,7 +374,8 @@ On the workstation use the config's `apiAddress` as the API base URL.
 Request `GET /v2/devices/{id}` with `{id}` set to `pairing.deviceId`.
 Send `Authorization: Bearer <access-token>` with a platform access token
 for an administrator or API client permitted to read devices in your
-organization. Use that identity's credentials separately from the
+organization. For an API client, use its client credentials grant at
+the platform token endpoint with the platform API audience. Use that identity's credentials separately from the
 device's pairing credentials. Set `DEVICE_HASH` to the pending device's
 `publicKeyHash` from this response. The approval screen will show the
 fingerprint in a later release.
@@ -305,7 +385,7 @@ of the host, and AWS credentials with `cloudtrail:LookupEvents` in the
 key owner's account.
 
 ```sh
-./cloudsignctl device verify --key-arn "$KEY_ARN" --public-key-hash "$DEVICE_HASH" \
+"$CTL" device verify --key-arn "$KEY_ARN" --public-key-hash "$DEVICE_HASH" \
   --enclave-id "$ENCLAVE_ID" --start "$BOOT_START" --end "$BOOT_END" < policy-inputs.json
 ```
 
@@ -316,6 +396,11 @@ second line appears when events share a timestamp and is informational.
 Verified CloudTrail event <id> at <time>. Found <count> denied calls for the role session in the boot window.
 CloudTrail cannot show the order of calls recorded in the same second.
 ```
+
+A warning names any successful KMS call in the same role session and
+window with missing attestation or another enclave ID, or a denied
+operation outside the four probes. The match still prints. Investigate
+the activity and re-run `policy check` before approving.
 
 Record the event ID. Approve and enable the device only after a successful
 verification. Verification refusals end with `Do not approve the device`.
@@ -328,30 +413,61 @@ a future release is a troubleshooting aid. Outside an enclave, the
 signer's log is the only second source, and a match only confirms the
 fingerprint reported by that signer.
 
-Re-issue the blob after approval. Set `PREVIOUS_SEQUENCE` to the
-recorded sequence and keep that same number in the input config. The
-command increments it by one and leaves the required `clientSecret`
-field present and empty. Update the record after success and remove the
-pairing secret from retained config. Install the replacement blob and
-recreate the launcher container so the bind mount follows the new file.
-With Compose, stop the launcher before installing the replacement
-and use the forced recreation below after installing it. With the
-standalone Docker command, stop and remove the old container before
-running the command again.'
+## Re-issue the config
+
+After approval, clear `pairing.clientSecret` in `config.edit.json` to
+`""` and remove the saved pairing key and decoded copy. Set
+`PREVIOUS_SEQUENCE` and the input `sequence` to the last successfully
+issued number. If they differ, reconcile both against your issuance
+record before retrying. Use one issuer at a time. Reusing a previous
+number can produce two different blobs with the same sequence, both
+accepted by the store.
 
 ```sh
-./cloudsignctl seal --previous-sequence "$PREVIOUS_SEQUENCE" --paired < config.json > config.blob.new &&
+printf '%s' "$(cat config.edit.json)" > config.json
+"$CTL" seal --previous-sequence "$PREVIOUS_SEQUENCE" --paired < config.json > config.blob.new &&
   mv config.blob.new config.blob
 ```
 
-On the host, stop, install the replacement with the permissions above,
-then recreate the launcher.
+The command increments the number and ensures the pairing secret is
+empty. After each success, immediately set `sequence` in the retained
+`config.edit.json` and your record to the value printed on stderr
+(for example, 2 after 1). Use that value as `PREVIOUS_SEQUENCE` next
+time. For a re-issue before approval, omit `--paired` and retain the
+pairing secret until approval.
+
+Transfer the sealed replacement to the host. Recreate the container
+so its bind mount follows the new file. For Compose, run the following.
 
 ```sh
 docker compose stop launcher
 install -o root -g 65532 -m 0440 /path/to/resealed-output ./config.blob
 docker compose up -d --force-recreate launcher
 ```
+
+For standalone Docker, use the same exported settings as at launch.
+
+```sh
+docker stop cloudsign-launcher
+docker rm cloudsign-launcher
+install -o root -g 65532 -m 0440 /path/to/resealed-output ./config.blob
+docker run -d --name cloudsign-launcher \
+  --network bridge --restart unless-stopped --stop-timeout 60 \
+  --publish 127.0.0.1:8000:8000 \
+  --user 65532:65532 --group-add "$CLOUDSIGN_NE_GID" \
+  --cap-drop ALL --read-only --security-opt no-new-privileges:true \
+  --tmpfs /var/log/nitro_enclaves:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=65532,gid=65532 \
+  --device /dev/nitro_enclaves --device /dev/vsock \
+  --security-opt "seccomp=$PWD/seccomp-vsock.json" \
+  --mount type=bind,source=/run/nitro_enclaves,target=/run/nitro_enclaves \
+  --mount "type=bind,source=$PWD/config.blob,target=/opt/cloudsign/config.blob,readonly" \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+  "$CLOUDSIGN_LAUNCHER_IMAGE"
+```
+
+Confirm the same device returns to `ready`. The store refuses a different
+KMS key ARN or a lower sequence. Retire the old database when changing
+endpoints. An old blob still works against an available older database.
 
 ## Start a new quorum
 
@@ -361,19 +477,18 @@ threshold and wait for membership to be confirmed. Generate a test key,
 verify a signature against its public key, and confirm the enclave
 signer participated before relying on the quorum.
 
-Use the same re-issue procedure for later edits. Advance the sequence
-every time. An existing store refuses a different KMS key ARN and
-refuses a sequence below its recorded value. Retire the old database
-when changing the endpoint. An old blob still works against a still
-available database with its older record.
-
 ## Verify a release, upgrade or roll back
 
 Obtain the release manifest and its approved PCR8 and expiry date from
 the publisher once these are available. Extract the EIF for your
-architecture from the distributed image and inspect it.
+architecture on the prepared Linux host. Set `CLOUDSIGN_LAUNCHER_IMAGE`
+to the candidate image and use a fresh directory for the extraction.
+Run this check before the first start as well as on upgrades.
 
 ```sh
+container=$(docker create "$CLOUDSIGN_LAUNCHER_IMAGE")
+docker cp "$container:/opt/cloudsign/enclave.eif" ./enclave.eif
+docker rm "$container"
 nitro-cli describe-eif --eif-path enclave.eif
 ```
 
@@ -385,16 +500,18 @@ with the same release as well. Never use a debug image for a signer.
 Before upgrading, drain signing and stop the launcher and any other
 database writers. Take a consistent restorable snapshot of the metadata
 database and **all** Sepior share databases. Record the image digest,
-config sequence and both snapshot locations. Validate the new image.
+config sequence and every snapshot location. Validate the new image.
 With default pins and the same signing certificate the key policy needs
-no change. In strict mode put the new build's exact measurements in
-the policy before starting it. Start with the new release and verify
+no change. Strict mode admits one build at a time with no overlap. Set
+`strict_measurements` to the new PCR0, PCR1 and PCR2, apply Terraform,
+export `policy_inputs` again and run `policy check` before starting.
+Start with the new release and verify
 the signer rejoins as the same device and can sign before restoring
 traffic.
 
 Every newer release raises the encrypted store's minimum image version
 once it opens the store. To roll back, stop all writers and restore the
-complete pre-upgrade database backup, including all Sepior databases.
+complete pre-upgrade database backup, including all Sepior share databases.
 An upgrade can change the Sepior schema too. Restore the previous image
 and its approved measurements and use a blob consistent with the
 snapshot and the restored endpoint. Restoring discards every write
@@ -408,11 +525,13 @@ rotation and overlap. A new certificate has a new PCR8 even over the
 same signing key. An expired certificate prevents a new start, including
 after a crash, reboot or rollback. An enclave already running can continue.
 
-Add the published new PCR8 to the list while keeping the old value.
-Apply the policy, run `policy check`, verify the new image and roll the
-signer. After the switch is verified and your rollback path has a
-validly signed image, remove the old PCR8 and check the live policy
-again.
+Add the published new PCR8 to `certificate_pcr8` alongside the old
+value. Apply Terraform and export `policy_inputs` again. Confirm that
+`certificates` contains both values. Run `policy check`, verify the new
+image and follow the upgrade steps, including strict pins if enabled.
+After the switch is verified and your rollback path has a
+validly signed image, remove the old PCR8 from `certificate_pcr8`, reapply,
+export fresh inputs and check the live policy again.
 
 ## Monitor and troubleshoot
 
@@ -430,7 +549,7 @@ and logs to narrow the issue.
 | Reason | What to check |
 | --- | --- |
 | `config_unreachable`, `config_malformed` | Confirm the release's blob source and that the launcher can serve the sealed file. |
-| `credentials_unavailable` | Run preflight, check that the instance profile is attached and that the launcher can reach IMDSv2. |
+| `credentials_unavailable` | Stop the launcher to free its reserved memory, run preflight, check that the instance profile is attached and that the launcher can reach IMDSv2. |
 | `kms_unreachable`, `kms_denied` | Check KMS region reachability, instance role, exact key ARN and approved measurements. |
 | `key_policy_open` | Stop the signer and investigate the policy, grants and IAM permissions with `policy check`. |
 | `blob_invalid` | Check the blob format, both key ARN fields in the seal flow, and the API address and database TLS settings. |

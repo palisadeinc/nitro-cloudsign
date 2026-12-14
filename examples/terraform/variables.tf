@@ -1,5 +1,6 @@
 variable "region" {
-  type = string
+  description = "AWS Region for the signer, KMS key and alerts."
+  type        = string
 }
 
 variable "name" {
@@ -12,12 +13,14 @@ variable "name" {
 }
 
 variable "key_description" {
-  type    = string
-  default = "CloudSign Nitro signer"
+  description = "Description identifying the dedicated signer key in KMS."
+  type        = string
+  default     = "CloudSign Nitro signer"
 }
 
 variable "administrator_arn" {
-  type = string
+  description = "Role that applies this example and administers the KMS key."
+  type        = string
   validation {
     condition     = can(regex("^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/[a-zA-Z0-9_+=,.@-]+(/[a-zA-Z0-9_+=,.@-]+)*$", var.administrator_arn))
     error_message = "Supply an IAM role ARN for the key administrator."
@@ -25,7 +28,8 @@ variable "administrator_arn" {
 }
 
 variable "provisioner_arn" {
-  type = string
+  description = "IAM role or user that seals the signer configuration."
+  type        = string
   validation {
     condition     = can(regex("^arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:(role|user)/[a-zA-Z0-9_+=,.@-]+(/[a-zA-Z0-9_+=,.@-]+)*$", var.provisioner_arn))
     error_message = "Supply an IAM role or user ARN for the provisioner."
@@ -90,6 +94,6 @@ variable "security_group_ids" {
 }
 
 variable "alert_email" {
-  description = "Recipient for key policy and grant notifications. Confirm the SNS subscription after apply."
+  description = "Recipient for key policy, grant, disable and deletion notifications. Confirm the SNS subscription after apply."
   type        = string
 }

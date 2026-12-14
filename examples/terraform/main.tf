@@ -14,16 +14,27 @@ provider "aws" {
 
 locals {
   tags = { Name = var.name, Application = "CloudSign" }
-  policy = templatefile("${path.module}/../../internal/keypolicy/policy.json.tftpl", {
+  policy_inputs = {
     administrator = var.administrator_arn
     provisioner   = var.provisioner_arn
     instance_role = aws_iam_role.signer.arn
-    certificates  = jsonencode([for value in var.certificate_pcr8 : lower(value)])
+    certificates  = [for value in var.certificate_pcr8 : lower(value)]
+    strict_measurements = var.strict_measurements == null ? null : [
+      lower(var.strict_measurements.pcr0),
+      lower(var.strict_measurements.pcr1),
+      lower(var.strict_measurements.pcr2),
+    ]
+  }
+  policy = templatefile("${path.module}/../../internal/keypolicy/policy.json.tftpl", {
+    administrator = local.policy_inputs.administrator
+    provisioner   = local.policy_inputs.provisioner
+    instance_role = local.policy_inputs.instance_role
+    certificates  = jsonencode(local.policy_inputs.certificates)
     pcr3          = lower(var.instance_role_pcr3)
-    strict_mode   = var.strict_measurements != null
-    pcr0          = lower(try(var.strict_measurements.pcr0, ""))
-    pcr1          = lower(try(var.strict_measurements.pcr1, ""))
-    pcr2          = lower(try(var.strict_measurements.pcr2, ""))
+    strict_mode   = local.policy_inputs.strict_measurements != null
+    pcr0          = try(local.policy_inputs.strict_measurements[0], "")
+    pcr1          = try(local.policy_inputs.strict_measurements[1], "")
+    pcr2          = try(local.policy_inputs.strict_measurements[2], "")
   })
 }
 
@@ -64,7 +75,7 @@ resource "aws_kms_key" "signer" {
   customer_master_key_spec = "SYMMETRIC_DEFAULT"
   key_usage                = "ENCRYPT_DECRYPT"
   multi_region             = false
-  deletion_window_in_days  = 7
+  deletion_window_in_days  = 30
   policy                   = local.policy
   tags                     = local.tags
 
@@ -109,13 +120,13 @@ resource "aws_instance" "signer" {
 
 resource "aws_cloudwatch_event_rule" "key_changes" {
   name        = "${var.name}-kms"
-  description = "CloudSign key policy changes and new grants"
+  description = "CloudSign key policy, grant, disable and deletion events"
   event_pattern = jsonencode({
     source      = ["aws.kms"]
     detail-type = ["AWS API Call via CloudTrail"]
     detail = {
       eventSource = ["kms.amazonaws.com"]
-      eventName   = ["PutKeyPolicy", "CreateGrant"]
+      eventName   = ["PutKeyPolicy", "CreateGrant", "DisableKey", "ScheduleKeyDeletion"]
       errorCode   = [{ exists = false }]
       resources   = { ARN = [aws_kms_key.signer.arn] }
     }
@@ -163,4 +174,9 @@ output "instance_role_arn" {
 
 output "instance_id" {
   value = aws_instance.signer.id
+}
+
+output "policy_inputs" {
+  description = "JSON input for cloudsignctl policy and device verify."
+  value       = jsonencode(local.policy_inputs)
 }

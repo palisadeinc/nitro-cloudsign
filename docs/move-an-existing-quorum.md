@@ -16,13 +16,16 @@ support migrating an existing signer's database into an enclave.
    of the signing path, sign a test message with each affected key and
    verify against the original public key. Confirm the new signer took
    part. Resolve failures before proceeding.
-4. Once the replaced signer has no remaining quorum workloads, stop
-   and decommission it. Destroy its metadata and share databases and
+4. **Decommissioning is required.** Once the replaced signer has no
+   remaining quorum workloads, stop and decommission it.
+   Destroy its metadata and share databases and
    every backup that retains those shares, including snapshots, replicas,
    dumps and point-in-time recovery data. Record what was destroyed and
    when. Repeat the process for the next signer only after verifying
    this replacement.
 
 The Sepior restructure leaves the old shares in place. Enough retained
-old shares can still reconstruct the key. If a retention policy prevents
-destruction, the corresponding old shares still count toward that risk.
+old shares can still reconstruct the key. The move provides no enclave
+protection for the key until the replaced signers' old shares and all
+their backups have been destroyed. If retention rules prevent destruction,
+the move remains incomplete.

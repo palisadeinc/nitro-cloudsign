@@ -38,13 +38,29 @@ run "example" {
   }
 
   assert {
+    condition     = aws_kms_key.signer.deletion_window_in_days == 30
+    error_message = "Allow 30 days to cancel accidental key deletion."
+  }
+
+  assert {
+    condition = jsondecode(output.policy_inputs) == {
+      administrator       = var.administrator_arn
+      provisioner         = var.provisioner_arn
+      instance_role       = aws_iam_role.signer.arn
+      certificates        = [lower(var.certificate_pcr8[0])]
+      strict_measurements = null
+    }
+    error_message = "The CLI must receive the same principals and certificates as the key policy."
+  }
+
+  assert {
     condition     = !aws_kms_key.signer.multi_region && !strcontains(aws_kms_key.signer.policy, "RequirePCR0")
     error_message = "The default is one single-Region key with strict mode off."
   }
 
   assert {
-    condition     = toset(jsondecode(aws_cloudwatch_event_rule.key_changes.event_pattern).detail.eventName) == toset(["PutKeyPolicy", "CreateGrant"])
-    error_message = "The rule must notify on key policy edits and grant creation."
+    condition     = toset(jsondecode(aws_cloudwatch_event_rule.key_changes.event_pattern).detail.eventName) == toset(["PutKeyPolicy", "CreateGrant", "DisableKey", "ScheduleKeyDeletion"])
+    error_message = "The rule must notify on policy edits, grants, disabling and scheduled deletion."
   }
 }
 
@@ -57,6 +73,11 @@ run "strict" {
       pcr2 = join("", [for i in range(48) : "03"])
     }
   }
+  assert {
+    condition     = jsondecode(output.policy_inputs).strict_measurements == [var.strict_measurements.pcr0, var.strict_measurements.pcr1, var.strict_measurements.pcr2]
+    error_message = "The CLI must receive strict measurements in PCR order."
+  }
+
   assert {
     condition     = alltrue([for pcr in ["RequirePCR0", "RequirePCR1", "RequirePCR2"] : strcontains(aws_kms_key.signer.policy, pcr)])
     error_message = "Strict mode must add a deny for each exact measurement."
