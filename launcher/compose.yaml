@@ -8,6 +8,8 @@ services:
       - ALL
     read_only: true
     network_mode: bridge
+    ports:
+      - "8000:8000"
     devices:
       - /dev/nitro_enclaves:/dev/nitro_enclaves
       - /dev/vsock:/dev/vsock
@@ -17,6 +19,12 @@ services:
     tmpfs:
       - /var/log/nitro_enclaves:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=65532,gid=65532
     volumes:
+      - type: bind
+        source: ./config.blob
+        target: /opt/cloudsign/config.blob
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: /run/nitro_enclaves
         target: /run/nitro_enclaves

@@ -5,12 +5,11 @@ the supervisor and the Nitro CLI. The supervisor boots the enclave image
 embedded at `/opt/cloudsign/enclave.eif`. Enclave state, including a live
 signing session, is lost when the container exits.
 
-Packaging checks can embed inert test bytes. Starting an enclave requires a
-bootable EIF built for the host architecture. A working signer needs a release containing the signed CloudSign enclave image
-and its boot configuration, plus the configuration, health, state and drain
-channels. With a bootable test EIF that sends no state, the supervisor waits 120 seconds
-for its first report, drains for up to 50 seconds, then restarts it. A
-`RUNNING` entry in the Nitro CLI confirms an enclave boot only.
+Use a release with a signed CloudSign enclave image for the host architecture
+that supports configuration, state reports, logs, drain and health. A
+`RUNNING` entry in the Nitro CLI confirms only that an enclave booted.
+A test image that sends no state reports will restart after the first-report
+deadline and drain period.
 
 ## Prepare the host
 
@@ -79,6 +78,35 @@ for its first report, drains for up to 50 seconds, then restarts it. A
    docker compose version
    ```
 
+## Install the sealed configuration
+
+Follow the [sealing instructions](../README.md#seal-a-configuration) on the
+administrator’s machine. Transfer only the successful `cloudsignctl seal`
+output to the host. Keep the plaintext and administrator credentials off
+the host. In the directory with `compose.yaml` and `seccomp-vsock.json`,
+install the sealed file as `config.blob` from a root shell.
+
+```sh
+install -o root -g 65532 -m 0440 /path/to/sealed-output ./config.blob
+test -s ./config.blob && test "$(wc -c < ./config.blob)" -le 65536
+```
+
+Compose mounts this file read-only at `/opt/cloudsign/config.blob`, the
+default path for the launcher's `--config` flag. If the source is missing,
+Compose refuses to create the container. The launcher reads the file before
+each enclave start and keeps those bytes for that run. An unreadable, empty
+or oversized file prevents startup. The launcher logs the error and retries
+with increasing delays up to 60 seconds.
+
+To replace the blob, stop the launcher gracefully, install the resealed file
+with the same permissions and run `docker compose up -d --force-recreate launcher`.
+Recreating the container ensures the file mount follows a replacement made by
+renaming a new file into place.
+
+The examples publish TCP port 8000 on all host interfaces. Restrict inbound
+access to trusted monitoring clients in the instance security group. The two
+HTTP endpoints expose signer state without authentication.
+
 ## Start and inspect
 
 Place `compose.yaml` and `seccomp-vsock.json` together on the host. From that
@@ -110,10 +138,44 @@ Those files disappear when the container stops. The shared control directory
 lets the host CLI and a replacement launcher inspect the enclave. Only the
 allocator and launcher should manage enclave resources on this dedicated host.
 
-The launcher writes JSON events to stderr. The embedded network library
+Use `docker compose logs -f launcher` to follow both streams. The launcher
+copies enclave lines to stdout and splits lines longer than 16,384 bytes.
+It writes its own JSON events to stderr, including state changes and the
+reason code on each failed report. The embedded network library
 interleaves plain text, including disconnect messages, on the same stream.
 Docker's `json-file` driver rotates at 10 MiB and retains up to three files.
 For log ingestion, parse the application message as JSON only when it is valid.
+
+### Check signer health
+
+```sh
+curl -i http://127.0.0.1:8000/liveness
+curl -i http://127.0.0.1:8000/readiness
+```
+
+Use the HTTP status for monitoring. Both paths return a single JSON field,
+for example `{"state":"ready"}`. Detailed diagnostics are available in the
+logs. The launcher answers directly from the latest report and its own polls.
+A customer request never triggers an enclave request.
+
+| Condition | GET /liveness | GET /readiness |
+| --- | --- | --- |
+| Waiting for the first report, under 120 seconds since start | 200 | 503 |
+| `starting`, `awaiting_approval` or `draining` | 200 | 503 |
+| `ready` | Latest liveness result | Latest readiness result |
+| `stopped`, `failed` or no running enclave | 503 | 503 |
+| At least 15 seconds since the last report, or no first report within 120 seconds | 503 | 503 |
+
+The state is `unknown` until the first report of each run. After exit,
+the last state stays visible until the next start, including during retry
+delays. A stale report also keeps its state in the body. Both paths return
+503 in either case, even when the body still says `ready`.
+
+On entering `ready`, the launcher polls both paths immediately and every
+10 seconds thereafter. Until each path's first result arrives, liveness
+returns 200 and readiness returns 503. A successful poll gives 200. Other
+results, including a two-second timeout, give 503. Three consecutive failed
+liveness polls trigger a graceful restart. Readiness failures alone do not.
 
 ### Equivalent Docker command
 
@@ -125,6 +187,8 @@ docker run -d --name cloudsign-launcher \
   --user 65532:65532 --group-add "${CLOUDSIGN_NE_GID:?Set CLOUDSIGN_NE_GID}" \
   --cap-drop ALL --read-only --security-opt no-new-privileges:true \
   --tmpfs /var/log/nitro_enclaves:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=65532,gid=65532 \
+  --publish 8000:8000 \
+  --mount "type=bind,source=$PWD/config.blob,target=/opt/cloudsign/config.blob,readonly" \
   --device /dev/nitro_enclaves --device /dev/vsock \
   --security-opt "seccomp=$PWD/seccomp-vsock.json" \
   --mount type=bind,source=/run/nitro_enclaves,target=/run/nitro_enclaves \
@@ -135,9 +199,11 @@ docker run -d --name cloudsign-launcher \
 ### Stop, restart and reboot
 
 Use `docker compose stop launcher` and wait for shutdown. Docker sends SIGTERM
-to the supervisor at PID 1 and allows 60 seconds for the 50-second drain and
-enclave termination. Run `nitro-cli describe-enclaves` to check the list is
-empty. Resume with `docker compose start launcher`. If you used `docker compose
+to the supervisor at PID 1. The launcher asks the enclave to drain in its
+state report replies. It terminates the enclave on a stopped or failed
+report, or after 50 seconds. Docker allows 60 seconds for the full stop.
+Run `nitro-cli describe-enclaves` to check the list is empty. Resume with
+`docker compose start launcher`. If you used `docker compose
 down` to remove the container, recreate it with `docker compose up -d`. For the
 single-container command, use `docker stop cloudsign-launcher` and
 `docker start cloudsign-launcher`.
