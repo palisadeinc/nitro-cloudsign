@@ -403,9 +403,12 @@ The enclave keeps the config secrets, device private key, master passwords
 and signing shares from the host. It signs requests received from the
 platform. The host can interrupt signing, alter network traffic, forge
 launcher output, and run another copy. A complete database rollback is
-not detected. The store uses authenticated records and checks the reserved
-row and protected row inventory. A database or account administrator that
-can restore a coherent older state can roll back the stored counters.
+not detected. The store authenticates values and checks the reserved row
+and protected row inventory. A database writer can put back an older
+authentic reserved row and remove rows written since it was captured.
+This can roll back both counters without restoring the whole database.
+The enclave checks the counters at store open. An enclave already running
+can continue after another boot raises them.
 The store's data key is not rotated.
 
 The host can redirect the broker connection to a broker with a valid
