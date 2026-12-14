@@ -64,7 +64,8 @@ below with its unique name.
 ```sh
 CGO_ENABLED=0 go build -o cloudsignctl ./cmd/cloudsignctl
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o cloudsignctl-linux ./cmd/cloudsignctl
-CTL="$PWD/cloudsignctl"
+REPO="$PWD"
+CTL="$REPO/cloudsignctl"
 umask 077
 SIGNER_DIR="$HOME/cloudsign/signer"
 mkdir -p "$SIGNER_DIR"
@@ -140,8 +141,8 @@ From the repository root, initialize and validate the example. Review
 the variables and resources before applying it in your account.
 
 ```sh
-terraform -chdir=examples/terraform init
-terraform -chdir=examples/terraform validate
+terraform -chdir="$REPO/examples/terraform" init
+terraform -chdir="$REPO/examples/terraform" validate
 ```
 
 Apply with the key administrator role. Review the plan before confirming.
@@ -151,10 +152,10 @@ and instance ID with the signer. Export the policy inputs again after
 each policy change.
 
 ```sh
-terraform -chdir=examples/terraform apply
-KEY_ARN="$(terraform -chdir=examples/terraform output -raw key_arn)"
-ROLE_ARN="$(terraform -chdir=examples/terraform output -raw instance_role_arn)"
-terraform -chdir=examples/terraform output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
+terraform -chdir="$REPO/examples/terraform" apply
+KEY_ARN="$(terraform -chdir="$REPO/examples/terraform" output -raw key_arn)"
+ROLE_ARN="$(terraform -chdir="$REPO/examples/terraform" output -raw instance_role_arn)"
+terraform -chdir="$REPO/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
 ```
 
 On the workstation, use the key administrator role for the live check.
@@ -176,6 +177,23 @@ Continue only on success.
 ```text
 Key policy matches, no grants found, and no KMS allows found in the instance role's identity policies.
 ```
+
+### Re-apply a policy change
+
+On the workstation, use the key administrator role. If you reopened
+your shell, restore `REPO` to the absolute path of this signer's original
+clone, `CTL` to `$REPO/cloudsignctl` and `SIGNER_DIR` to its config directory.
+Set `KEY_ARN` from your original provisioning record. Review the plan
+before confirming. A measurement change should update the existing key
+in place. Stop if the plan replaces the key or changes another signer.
+
+```sh
+terraform -chdir="$REPO/examples/terraform" apply &&
+  terraform -chdir="$REPO/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json" &&
+  "$CTL" policy check "$KEY_ARN" < "$SIGNER_DIR/policy-inputs.json"
+```
+
+Continue only after the check succeeds.
 
 ### Review the key policy
 
@@ -216,8 +234,8 @@ from the primary.
 Protect the sole administrator role because deleting it can leave you
 unable to repair the policy through IAM. Recreating the instance role
 under its old name changes its principal ID, so review the in-place
-key policy update in the Terraform plan (old ID to role ARN), reapply
-as the administrator and run `policy check` before restarting. Disabling
+key policy update in the Terraform plan (old ID to role ARN).
+[Re-apply and check the policy](#re-apply-a-policy-change) before restarting. Disabling
 the key blocks new starts until re-enabled, and deletion after the
 30-day waiting period permanently loses access to the encrypted store.
 
@@ -522,11 +540,10 @@ database and **all** Sepior share databases. Record the image digest,
 config sequence and every snapshot location. Validate the new image.
 With default pins and the same signing certificate the key policy needs
 no change. Strict mode admits one build at a time with no overlap. Set
-`strict_measurements` to the new PCR0, PCR1 and PCR2, apply Terraform,
-export `policy_inputs` again and run `policy check` before starting.
-Start with the new release and verify
-the signer rejoins as the same device and can sign before restoring
-traffic.
+`strict_measurements` to the new PCR0, PCR1 and PCR2 and
+[re-apply and check the policy](#re-apply-a-policy-change) before starting.
+Start with the new release and verify the signer rejoins as the same
+device and can sign before restoring traffic.
 
 Every newer release raises the encrypted store's minimum image version
 once it opens the store. To roll back, stop all writers and restore the
@@ -545,12 +562,12 @@ same signing key. An expired certificate prevents a new start, including
 after a crash, reboot or rollback. An enclave already running can continue.
 
 Add the published new PCR8 to `certificate_pcr8` alongside the old
-value. Apply Terraform and export `policy_inputs` again. Confirm that
-`certificates` contains both values. Run `policy check`, verify the new
-image and follow the upgrade steps, including strict pins if enabled.
-After the switch is verified and your rollback path has a
-validly signed image, remove the old PCR8 from `certificate_pcr8`, reapply,
-export fresh inputs and check the live policy again.
+value. [Re-apply and check the policy](#re-apply-a-policy-change). Confirm
+that `certificates` in the exported inputs contains both values. Verify the
+new image and follow the upgrade steps, including strict pins if enabled.
+After verifying the switch and confirming that your rollback image has a
+valid signature, remove the old PCR8 from `certificate_pcr8` and
+[re-apply and check the policy](#re-apply-a-policy-change) again.
 
 ## Monitor and troubleshoot
 
