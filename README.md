@@ -4,33 +4,15 @@ This repository hosts customer-facing tools and configuration formats for runnin
 CloudSign in an AWS Nitro enclave. New development uses the Go module
 `github.com/palisadeinc/nitro-cloudsign/v2`.
 
-The root module provides the `configblob` package and the thin `cloudsignctl seal`
-command. It validates and seals a configuration using the administrator's AWS
-credentials. The enclave application supplies an attested key unwrapper when
-opening the blob; boot and deployment integration are outside this module.
+The root module provides the configblob package and cloudsignctl. Use the command to seal a configuration, check the signer host, render and check the key policy, and verify the device fingerprint before approval.
 
 [CloudSign Nitro setup and operations](docs/cloudsign-nitro.md)
 
 ## Seal a configuration
 
-Build from the root and supply one complete JSON document on stdin, without a
-trailing newline:
+Follow the [CloudSign Nitro guide](docs/cloudsign-nitro.md#seal-the-config) to seal a new configuration and [re-issue it after approval](docs/cloudsign-nitro.md#re-issue-the-config) with `--previous-sequence` and `--paired`. Run seal on the provisioner's workstation. The command deliberately disables instance metadata credentials because giving the signer host encryption access would let it forge an accepted configuration.
 
-```sh
-CGO_ENABLED=0 go build -o dist/cloudsignctl ./cmd/cloudsignctl
-umask 077
-./dist/cloudsignctl seal < config.json > config.blob
-```
-
-Use the output only if the command exits successfully. Protect the plaintext
-file and avoid putting its contents in shell arguments or logs. The command
-uses the normal AWS SDK credential chain and derives the region from the KMS
-key ARN in the configuration. It accepts no configuration override flags.
-
-See the [package documentation](configblob/doc.go) for the exact version-1 wire
-format, required plaintext fields, size limits and consumer contract. Both
-JSON layers use strict decoding; the command writes only the sealed blob to
-stdout and reports a generic failure to stderr.
+Protect the plaintext and keep it off the host. Use the blob on standard output only after a successful exit and record the sequence printed on standard error. See the [configblob documentation](configblob/doc.go) for the wire format and input limits.
 
 ## Existing servitor users
 
