@@ -220,6 +220,13 @@ type trailLookup struct {
 	NextToken        string `json:",omitempty"`
 }
 
+func lookupError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("CloudTrail lookup timed out. Narrow the boot window and retry")
+	}
+	return err
+}
+
 func lookupTrail(ctx context.Context, cfg aws.Config, check deviceCheck) ([]trailEvent, error) {
 	endpoint := "cloudtrail." + check.location.region + ".amazonaws.com"
 	if check.location.partition == "aws-cn" {
@@ -239,7 +246,7 @@ func lookupTrail(ctx context.Context, cfg aws.Config, check deviceCheck) ([]trai
 		reply, err := signedAWS(ctx, cfg, "cloudtrail", check.location.region, endpoint, "application/x-amz-json-1.1",
 			"com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.LookupEvents", body)
 		if err != nil {
-			return nil, err
+			return nil, lookupError(err)
 		}
 		var page struct {
 			Events    []struct{ CloudTrailEvent string }
@@ -266,7 +273,7 @@ func lookupTrail(ctx context.Context, cfg aws.Config, check deviceCheck) ([]trai
 		select {
 		case <-time.After(550 * time.Millisecond):
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, lookupError(ctx.Err())
 		}
 	}
 }
@@ -277,9 +284,6 @@ func deviceVerifyCommand(ctx context.Context, args []string, input io.Reader, ou
 		return err
 	}
 	if err := runDeviceVerify(ctx, check, input, output); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = errors.New("CloudTrail lookup timed out. Narrow the boot window and retry")
-		}
 		return fmt.Errorf("%w. Do not approve the device", err)
 	}
 	return nil

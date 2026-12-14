@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,9 +77,27 @@ func TestAWSReadErrors(t *testing.T) {
 	require.Equal(t, "RequestLimitExceeded", awsErrorCode([]byte("<Response><Errors><Error><Code>RequestLimitExceeded</Code></Error></Errors></Response>")))
 	ctx, cancel := context.WithTimeout(t.Context(), 0)
 	defer cancel()
-	cfg := aws.Config{Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""), HTTPClient: fakeHTTP(func(req *http.Request) *http.Response {
-		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(""))}
+	const timeout = "CloudTrail lookup timed out. Narrow the boot window and retry"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   io.Reader
+	}{
+		{"retry", 503, strings.NewReader("")},
+		{"pagination", 200, strings.NewReader(`{"NextToken":"next"}`)},
+		{"read", 200, iotest.ErrReader(io.ErrUnexpectedEOF)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := aws.Config{Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""), HTTPClient: fakeHTTP(func(req *http.Request) *http.Response {
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(tc.body)}
+			})}
+			_, err := lookupTrail(ctx, cfg, deviceCheck{})
+			require.EqualError(t, err, timeout)
+		})
+	}
+	cfg := aws.Config{Credentials: aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
+		return aws.Credentials{}, ctx.Err()
 	})}
 	_, err := lookupTrail(ctx, cfg, deviceCheck{})
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualError(t, err, "cannot load AWS credentials")
 }

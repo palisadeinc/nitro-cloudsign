@@ -121,6 +121,9 @@ func sendAWS(ctx context.Context, cfg aws.Config, service, region, endpoint, con
 	defer func() { _ = response.Body.Close() }()
 	const limit = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil && ctx.Err() != nil {
+		return nil, 0, ctx.Err()
+	}
 	if err != nil || len(data) > limit {
 		return nil, 0, fmt.Errorf("cannot read %s response", service)
 	}

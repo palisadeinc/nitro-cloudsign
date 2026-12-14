@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
@@ -144,6 +145,8 @@ func TestDeviceVerifyArguments(t *testing.T) {
 	err := dispatch(t.Context(), []string{"device", "verify"}, strings.NewReader(""), io.Discard, io.Discard)
 	require.ErrorContains(t, err, "usage:")
 	require.NotContains(t, err.Error(), "Do not approve")
-	err = deviceVerifyCommand(t.Context(), args, strings.NewReader("bad"), io.Discard)
+	ctx, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	err = deviceVerifyCommand(ctx, args, strings.NewReader("bad"), io.Discard)
 	require.ErrorContains(t, err, "JSON on stdin. Do not approve the device")
 }
