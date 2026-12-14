@@ -28,8 +28,8 @@ type Inputs struct {
 	Strict        []string `json:"strict_measurements,omitempty"`
 }
 
-// ValidMeasurement reports whether a measurement is a nonzero SHA-384 digest.
-func ValidMeasurement(value string) bool {
+// validMeasurement reports whether a measurement is a nonzero SHA-384 digest.
+func validMeasurement(value string) bool {
 	if len(value) != hex.EncodedLen(sha512.Size384) || strings.Trim(value, "0") == "" {
 		return false
 	}
@@ -56,7 +56,7 @@ func Render(in Inputs) ([]byte, error) {
 	}
 	certificates := make([]string, len(in.Certificates))
 	for i, certificate := range in.Certificates {
-		if !ValidMeasurement(certificate) {
+		if !validMeasurement(certificate) {
 			return nil, errors.New("invalid or zero PCR8 certificate measurement")
 		}
 		certificates[i] = strings.ToLower(certificate)
@@ -82,7 +82,7 @@ func Render(in Inputs) ([]byte, error) {
 			return nil, errors.New("strict mode requires exactly PCR0, PCR1 and PCR2")
 		}
 		for i, measurement := range in.Strict {
-			if !ValidMeasurement(measurement) {
+			if !validMeasurement(measurement) {
 				return nil, errors.New("strict mode requires valid nonzero PCR0, PCR1 and PCR2 measurements")
 			}
 			exact[i] = strings.ToLower(measurement)

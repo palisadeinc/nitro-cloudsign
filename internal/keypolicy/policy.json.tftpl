@@ -167,51 +167,51 @@
       }
     },
 %{ if strict_mode }
-  {
-    "Sid": "RequirePCR0",
-    "Effect": "Deny",
-    "Principal": "*",
-    "Action": [
-      "kms:Decrypt",
-      "kms:GenerateDataKey"
-    ],
-    "Resource": "*",
-    "Condition": {
-      "StringNotEqualsIgnoreCase": {
-        "kms:RecipientAttestation:PCR0": "${pcr0}"
+    {
+      "Sid": "RequirePCR0",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR0": "${pcr0}"
+        }
       }
-    }
-  },
-  {
-    "Sid": "RequirePCR1",
-    "Effect": "Deny",
-    "Principal": "*",
-    "Action": [
-      "kms:Decrypt",
-      "kms:GenerateDataKey"
-    ],
-    "Resource": "*",
-    "Condition": {
-      "StringNotEqualsIgnoreCase": {
-        "kms:RecipientAttestation:PCR1": "${pcr1}"
+    },
+    {
+      "Sid": "RequirePCR1",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR1": "${pcr1}"
+        }
       }
-    }
-  },
-  {
-    "Sid": "RequirePCR2",
-    "Effect": "Deny",
-    "Principal": "*",
-    "Action": [
-      "kms:Decrypt",
-      "kms:GenerateDataKey"
-    ],
-    "Resource": "*",
-    "Condition": {
-      "StringNotEqualsIgnoreCase": {
-        "kms:RecipientAttestation:PCR2": "${pcr2}"
+    },
+    {
+      "Sid": "RequirePCR2",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR2": "${pcr2}"
+        }
       }
-    }
-  },
+    },
 %{ endif }
     {
       "Sid": "DecryptOnlyConfigOrStore",

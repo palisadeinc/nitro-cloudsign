@@ -2,6 +2,7 @@ package keypolicy
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -18,68 +19,57 @@ func example() Inputs {
 	}
 }
 
+// The reference policy contains all three strict pins and two certificates.
+// Derive the other three cases by removing only the optional restrictions
+// or the second certificate. Compare the entire document, including denies.
 func TestRenderRequiredStatements(t *testing.T) {
-	for _, strict := range []bool{false, true} {
-		for _, overlap := range []bool{false, true} {
+	golden, err := os.ReadFile("testdata/strict-policy.json")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name            string
+		strict, overlap bool
+	}{
+		{"default", false, false},
+		{"overlap", false, true},
+		{"strict", true, false},
+		{"strict overlap", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			in := example()
-			if overlap {
-				in.Certificates = append(in.Certificates, strings.Repeat("cd", 48))
+			var want struct {
+				Version   string
+				Statement []map[string]any
 			}
-			if strict {
+			require.NoError(t, json.Unmarshal(golden, &want))
+			if tc.strict {
 				in.Strict = []string{strings.Repeat("01", 48), strings.Repeat("02", 48), strings.Repeat("03", 48)}
+			} else {
+				want.Statement = slices.DeleteFunc(want.Statement, func(stmt map[string]any) bool {
+					return strings.HasPrefix(stmt["Sid"].(string), "RequirePCR")
+				})
 			}
+			if tc.overlap {
+				in.Certificates = append(in.Certificates, strings.Repeat("cd", 48))
+			} else {
+				for _, stmt := range want.Statement {
+					if stmt["Sid"] == "RequireApprovedCertificate" {
+						stmt["Condition"] = map[string]any{
+							"StringNotEqualsIgnoreCase": map[string]any{"kms:RecipientAttestation:PCR8": in.Certificates},
+						}
+					}
+				}
+			}
+			expected, err := json.Marshal(want)
+			require.NoError(t, err)
 			data, err := Render(in)
 			require.NoError(t, err)
+			require.JSONEq(t, string(expected), string(data))
 			require.NotContains(t, string(data), ":root")
 			require.NotContains(t, string(data), strings.Repeat("0", 96))
 			for _, network := range []string{"SourceIp", "SourceVpc", "SourceVpce", "VpcSourceIp", "ViaAWSService"} {
 				require.NotContains(t, string(data), network)
 			}
-			var doc struct {
-				Statement []map[string]any
-			}
-			require.NoError(t, json.Unmarshal(data, &doc))
-			statements := map[string]map[string]any{}
-			for _, stmt := range doc.Statement {
-				sid := stmt["Sid"].(string)
-				require.NotContains(t, statements, sid)
-				statements[sid] = stmt
-			}
-			for name, action := range map[string]string{
-				"SealConfig": "kms:Encrypt", "OpenConfigOrStore": "kms:Decrypt",
-				"CreateStoreKey": "kms:GenerateDataKey", "AnnounceDevice": "kms:GenerateDataKey",
-			} {
-				require.Equal(t, "Allow", statements[name]["Effect"])
-				require.Equal(t, action, statements[name]["Action"])
-			}
-			require.Equal(t, map[string]any{"AWS": in.Administrator}, statements["AdministerKey"]["Principal"])
-			require.Equal(t, map[string]any{"AWS": in.Provisioner}, statements["SealConfig"]["Principal"])
-			require.Equal(t, map[string]any{"AWS": in.InstanceRole}, statements["AnnounceDevice"]["Principal"])
-			for name, conditions := range map[string]map[string]any{
-				"RequireApprovedCertificate":     {"kms:RecipientAttestation:PCR8": in.Certificates},
-				"RequireInstanceRoleMeasurement": {"kms:RecipientAttestation:PCR3": RoleMeasurement(in.InstanceRole)},
-			} {
-				want, err := json.Marshal(map[string]any{"StringNotEqualsIgnoreCase": conditions})
-				require.NoError(t, err)
-				got, err := json.Marshal(statements[name]["Condition"])
-				require.NoError(t, err)
-				require.JSONEq(t, string(want), string(got))
-			}
-			for _, name := range []string{"RequirePCR0", "RequirePCR1", "RequirePCR2"} {
-				_, exists := statements[name]
-				require.Equal(t, strict, exists, name)
-				if strict {
-					require.Len(t, statements[name]["Condition"].(map[string]any)["StringNotEqualsIgnoreCase"], 1)
-				}
-			}
-			require.ElementsMatch(t, []any{"kms:CreateGrant", "kms:ReEncrypt*", "kms:GenerateDataKeyWithoutPlaintext", "kms:GenerateDataKeyPair*"},
-				statements["NoGrantsOrAlternateCryptography"]["Action"])
-			for _, name := range []string{"EncryptOnlyForConfig", "EncryptWithNoExtraContextKeys", "OnlyProvisionerMayEncrypt", "OnlyInstanceMayUseAttestedOperations", "DecryptOnlyConfigOrStore", "GenerateOnlyStoreOrFingerprint", "FingerprintMustBePresent", "FingerprintWithNoExtraContextKeys", "NoInstanceAdministration"} {
-				require.Equal(t, "Deny", statements[name]["Effect"], name)
-				require.Equal(t, "*", statements[name]["Principal"], name)
-				require.NotEmpty(t, statements[name]["Condition"], name)
-			}
-		}
+		})
 	}
 }
 

@@ -150,11 +150,32 @@ the policy is correct.
 
 ## Seal the config
 
-Request a new pairing key for the signer in your platform account. On
-the workstation, save the config below in a private directory with
-restricted access. Replace the example values, including both connection
-strings. Keep the JSON free of trailing bytes after the closing brace.
-Use the full key ARN from your own provisioning record.
+Request a pairing key for the new device in your platform account. Until
+approval, anyone with that secret can pair another signer as this device.
+Protect it, verify the fingerprint before approval and re-issue the blob
+without the secret afterwards.
+
+Save the key as `pairing.key` in a private directory on the workstation.
+Decode it there and keep both files off the host.
+
+```sh
+umask 077
+base64 -d < pairing.key > pairing.json
+```
+
+Copy `deviceId`, `clientId`, `clientSecret`, `auth0Domain` and
+`auth0Audience` from the decoded JSON into `pairing`. For an `appBaseUrl`
+of `https://app.example.com/api`, set the top-level `apiAddress` to
+`https://api.example.com`. Use your environment's API origin, preserving
+any suffix (for example, `app-test` becomes `api-test`). The enclave
+requires the first hostname label to be `api` or `api-<suffix>`.
+Copying the application URL directly can pass sealing and fail at boot.
+
+Use the full key ARN from your provisioning record and replace both
+database URLs. Set `signModeActive` to true to accept signing sessions
+or false to reject them. Start the first blob at `sequence` 1. Each
+re-issue increases this counter by one so the store can reject older
+blobs. Save the edited example as `config.edit.json`.
 
 ```json
 {
@@ -182,7 +203,7 @@ administrator's record. Transfer the sealed blob to the host and keep the
 plaintext on the workstation in protected storage.
 
 ```sh
-umask 077
+printf '%s' "$(cat config.edit.json)" > config.json
 ./cloudsignctl seal < config.json > config.blob.new && mv config.blob.new config.blob
 ```
 
@@ -223,16 +244,20 @@ install -o root -g 65532 -m 0440 /path/to/sealed-output ./config.blob
 test -s ./config.blob && test "$(wc -c < ./config.blob)" -le 65536
 ```
 
-For Compose, validate the resolved settings before launch.
+Start one enclave. Use a clock synchronized to UTC and record the start
+immediately before launching so the window includes the first KMS calls.
+For Compose, validate the resolved settings first.
 
 ```sh
 docker compose config --quiet
+BOOT_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker compose up -d launcher
 ```
 
 For Docker alone, run this from the directory with the seccomp file.
 
 ```sh
+BOOT_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker run -d --name cloudsign-launcher \
   --network bridge --restart unless-stopped --stop-timeout 60 \
   --publish 127.0.0.1:8000:8000 \
@@ -255,27 +280,46 @@ A test image without state reports is restarted after the first-report wait.
 
 ## Verify and approve the device
 
-In the release that supports pairing from the sealed blob, start one
-enclave and record its boot window in UTC whole seconds and its enclave ID.
-Wait for the platform's pending device record. On the workstation read
-`publicKeyHash` from the authenticated API response to
-`GET /v2/devices/{id}` while the device is pending approval. The approval
-screen will show the fingerprint in a later release.
+As soon as the paired device is pending approval, run these on the host
+in the launch shell. Copy the two times and the running enclave's
+`EnclaveID` from the JSON output to the workstation as `BOOT_START`,
+`BOOT_END` and `ENCLAVE_ID`. Use a window covering just this boot.
 
-Set `DEVICE_HASH` to that API field. Set `ENCLAVE_ID`, `BOOT_START` and
-`BOOT_END` to the launch ID and bounding RFC3339 timestamps. Take
-`KEY_ARN` from the administrator's original seal input, independently
-of the launcher or device. Use credentials with
-`cloudtrail:LookupEvents` in the account that owns the key.
+```sh
+BOOT_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '%s %s\n' "$BOOT_START" "$BOOT_END"
+nitro-cli describe-enclaves
+```
+
+On the workstation use the config's `apiAddress` as the API base URL.
+Request `GET /v2/devices/{id}` with `{id}` set to `pairing.deviceId`.
+Send `Authorization: Bearer <access-token>` with a platform access token
+for an administrator or API client permitted to read devices in your
+organization. Use that identity's credentials separately from the
+device's pairing credentials. Set `DEVICE_HASH` to the pending device's
+`publicKeyHash` from this response. The approval screen will show the
+fingerprint in a later release.
+
+Use the original `KEY_ARN` from your provisioning record, independently
+of the host, and AWS credentials with `cloudtrail:LookupEvents` in the
+key owner's account.
 
 ```sh
 ./cloudsignctl device verify --key-arn "$KEY_ARN" --public-key-hash "$DEVICE_HASH" \
   --enclave-id "$ENCLAVE_ID" --start "$BOOT_START" --end "$BOOT_END" < policy-inputs.json
 ```
 
-Approve and enable the device only after the command reports a verified
-event. Record its event ID. If CloudTrail delivery is delayed, rerun for
-the same window after delivery. A mismatch or missing field blocks approval.
+Success reports the event ID, UTC timestamp and denial count. The
+second line appears when events share a timestamp and is informational.
+
+```text
+Verified CloudTrail event <id> at <time>. Found <count> denied calls for the role session in the boot window.
+CloudTrail cannot show the order of calls recorded in the same second.
+```
+
+Record the event ID. Approve and enable the device only after a successful
+verification. Verification refusals end with `Do not approve the device`.
+If CloudTrail delivery is delayed, retry with the same boot window.
 
 The match ties the platform's public key to a successful attested
 GenerateDataKey on the customer's key with the approved measurements.
