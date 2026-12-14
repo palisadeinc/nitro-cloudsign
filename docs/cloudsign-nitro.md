@@ -40,10 +40,26 @@ database, management interfaces and health port private.
 | KMS over HTTPS | 443 | `kms.<region>.amazonaws.com` in the key's region |
 | EC2 over HTTPS | 443 | `ec2.<region>.amazonaws.com` in the host's region for preflight |
 
-From the repository root on your workstation, build the local command
-and a host copy. Substitute `arm64` for `amd64` for a Graviton host.
-Keep this shell open for the workstation steps. Choose a fresh directory outside the checkout for each signer. Replace
-`signer` in the path below with its unique name.
+**Start with a fresh `git clone` of this repository for each signer.**
+Run every Terraform command for that signer, including later re-applies,
+from its own clone. Changing `name` in an existing deployment replaces
+the role and updates the existing key policy and host for the new role.
+A successful policy check against the new settings can miss the takeover.
+
+By default, the clone holds the only Terraform state for this signer.
+Back up `examples/terraform/terraform.tfstate` and `terraform.tfvars`
+securely, or configure a remote backend with a separate state key per
+signer and back up the settings. Never delete the clone or run `git clean`
+in it. Git ignores both files, so `git clean -fdx` removes them without
+asking. Do not copy a checkout or its `examples/terraform` directory to
+start another signer. A copy carries the state with it. Do not use Terraform
+workspaces here because every workspace reads the same `terraform.tfvars`.
+
+From the root of this signer's clone on your workstation, build the local
+command and a host copy. Substitute `arm64` for `amd64` for a Graviton host.
+Keep this shell open for the workstation steps. Choose a fresh directory
+outside the clone for each signer's config. Replace `signer` in the path
+below with its unique name.
 
 ```sh
 CGO_ENABLED=0 go build -o cloudsignctl ./cmd/cloudsignctl
@@ -63,7 +79,7 @@ commands disable instance metadata credentials. Giving the host
 
 ## Create the key, role and instance
 
-Use [the reference Terraform](../examples/terraform) once for each signer.
+Use [the reference Terraform](../examples/terraform) in this signer's clone.
 Provide a private subnet, security groups, an architecture-matching AMI,
 an alert email address, and a unique name. Enable CloudTrail read and
 write management events in the key's region and include KMS events.
@@ -128,9 +144,10 @@ terraform -chdir=examples/terraform init
 terraform -chdir=examples/terraform validate
 ```
 
-Apply with the key administrator role. Review the plan and confirm it
-when Terraform prompts. Record the key ARN, instance role ARN and
-instance ID with the signer. Export the policy inputs again after
+Apply with the key administrator role. Review the plan before confirming.
+For a new signer, expect only additions. Stop if the plan includes any
+updates, replacements or deletions. Record the key ARN, instance role ARN
+and instance ID with the signer. Export the policy inputs again after
 each policy change.
 
 ```sh
