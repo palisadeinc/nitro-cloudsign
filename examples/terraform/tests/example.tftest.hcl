@@ -4,6 +4,11 @@ mock_provider "aws" {
       arn = "arn:aws:iam::123456789012:role/signer"
     }
   }
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = {
+      arn = "arn:aws:events:eu-west-2:123456789012:rule/signer-kms"
+    }
+  }
   mock_resource "aws_sns_topic" {
     defaults = {
       arn = "arn:aws:sns:eu-west-2:123456789012:signer-kms"
@@ -56,6 +61,11 @@ run "example" {
   assert {
     condition     = !aws_kms_key.signer.multi_region && !strcontains(aws_kms_key.signer.policy, "RequirePCR0")
     error_message = "The default is one single-Region key with strict mode off."
+  }
+
+  assert {
+    condition     = jsondecode(aws_sns_topic_policy.key_changes.policy).Statement[0].Condition.ArnEquals["aws:SourceArn"] == aws_cloudwatch_event_rule.key_changes.arn
+    error_message = "Only the signer key alert rule may publish through EventBridge."
   }
 
   assert {

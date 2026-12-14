@@ -148,6 +148,7 @@ resource "aws_sns_topic_policy" "key_changes" {
       Principal = { Service = "events.amazonaws.com" }
       Action    = "sns:Publish"
       Resource  = aws_sns_topic.key_changes.arn
+      Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.key_changes.arn } }
     }]
   })
 }

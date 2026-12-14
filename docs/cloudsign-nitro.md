@@ -69,7 +69,8 @@ an alert email address, and a unique name. Enable CloudTrail read and
 write management events in the key's region and include KMS events.
 Write events alone miss the cryptographic calls and denied probes.
 Confirm the SNS subscription for alerts on policy changes, new grants,
-disabling the key and scheduling deletion. Destroying the whole example
+disabling the key and scheduling deletion. The SNS topic limits
+EventBridge publication to this rule. Destroying the whole example
 can remove the alert before the key enters its deletion window.
 
 The administrator who deploys the example can silence its alerts, and
@@ -197,8 +198,9 @@ from the primary.
 
 Protect the sole administrator role because deleting it can leave you
 unable to repair the policy through IAM. Recreating the instance role
-under its old name changes its principal ID, so have the administrator
-reapply the policy and run `policy check` before restarting. Disabling
+under its old name changes its principal ID, so review the in-place
+key policy update in the Terraform plan (old ID to role ARN), reapply
+as the administrator and run `policy check` before restarting. Disabling
 the key blocks new starts until re-enabled, and deletion after the
 30-day waiting period permanently loses access to the encrypted store.
 
