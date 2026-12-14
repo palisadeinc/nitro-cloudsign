@@ -198,14 +198,24 @@ fault to address before starting.
 ./cloudsignctl preflight --cpus 2 --memory-mib 1024
 ```
 
-The repository provides [a Compose file](../launcher/compose.yaml) and
-[the equivalent Docker command](../launcher/README.md#equivalent-docker-command).
-Place the Compose file and `seccomp-vsock.json` together. Set
+For a release with the config and health channels, use the
+[signer Compose file](../examples/compose.yaml) or the equivalent Docker
+command below. Place the Compose file and
+[`seccomp-vsock.json`](../launcher/seccomp-vsock.json) together. Set
 `CLOUDSIGN_LAUNCHER_IMAGE` to the release image for your architecture
 and `CLOUDSIGN_NE_GID` to the host's numeric `ne` group. Both launch
 methods give the container access to the Nitro and vsock devices and
 sockets, allow AF_VSOCK through seccomp, and allow at least 60 seconds
-for a stop. Select one method per host.
+for a stop. They expose health only on the host loopback interface.
+Select one method per host.
+
+From that directory, install the encrypted blob as root. The mounted
+file needs to be readable by the launcher's group (65532).
+
+```sh
+install -o root -g 65532 -m 0440 /path/to/sealed-output ./config.blob
+test -s ./config.blob && test "$(wc -c < ./config.blob)" -le 65536
+```
 
 For Compose, validate the resolved settings before launch.
 
@@ -219,21 +229,23 @@ For Docker alone, from the directory with the seccomp file use:
 ```sh
 docker run -d --name cloudsign-launcher \
   --network bridge --restart unless-stopped --stop-timeout 60 \
+  --publish 127.0.0.1:8000:8000 \
   --user 65532:65532 --group-add "$CLOUDSIGN_NE_GID" \
   --cap-drop ALL --read-only --security-opt no-new-privileges:true \
   --tmpfs /var/log/nitro_enclaves:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=65532,gid=65532 \
   --device /dev/nitro_enclaves --device /dev/vsock \
   --security-opt "seccomp=$PWD/seccomp-vsock.json" \
   --mount type=bind,source=/run/nitro_enclaves,target=/run/nitro_enclaves \
+  --mount "type=bind,source=$PWD/config.blob,target=/opt/cloudsign/config.blob,readonly" \
   --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
   "$CLOUDSIGN_LAUNCHER_IMAGE"
 ```
 
-Use the signed release's sealed-blob configuration instructions when
-available. The current Compose file and Docker command start the merged
-launcher packaging and do not configure a signer blob. A `RUNNING`
-entry from the Nitro CLI confirms enclave boot only. A current test
-image without state reports is restarted after the first-report wait.
+The launcher reads the mounted blob at /opt/cloudsign/config.blob before
+each enclave start. With the release channels in place, look for
+`awaiting_approval` on the first successful boot and `ready` after approval
+and warm-up. A `RUNNING` entry from the Nitro CLI confirms enclave boot only.
+A test image without state reports is restarted after the first-report wait.
 
 ## Verify and approve the device
 
@@ -271,12 +283,33 @@ recorded sequence and keep that same number in the input config. The
 command increments it by one and leaves the required `clientSecret`
 field present and empty. Update the record after success and remove the
 pairing secret from retained config. Install the replacement blob and
-restart through the normal launcher stop/start procedure.
+recreate the launcher container so the bind mount follows the new file.
+With Compose, stop the launcher before installing the replacement
+and use the forced recreation below after installing it. With the
+standalone Docker command, stop and remove the old container before
+running the command again.'
 
 ```sh
 ./cloudsignctl seal --previous-sequence "$PREVIOUS_SEQUENCE" --paired < config.json > config.blob.new &&
   mv config.blob.new config.blob
 ```
+
+On the host, stop, install the replacement with the permissions above,
+then recreate the launcher.
+
+```sh
+docker compose stop launcher
+install -o root -g 65532 -m 0440 /path/to/resealed-output ./config.blob
+docker compose up -d --force-recreate launcher
+```
+
+## Start a new quorum
+
+When the signer is ready, create a quorum in the platform and select
+the approved device along with the other members. Confirm the intended
+threshold and wait for membership to be confirmed. Generate a test key,
+verify a signature against its public key, and confirm the enclave
+signer participated before relying on the quorum.
 
 Use the same re-issue procedure for later edits. Advance the sequence
 every time. An existing store refuses a different KMS key ARN and
