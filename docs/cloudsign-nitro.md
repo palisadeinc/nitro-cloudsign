@@ -90,10 +90,16 @@ terraform -chdir=examples/terraform init
 terraform -chdir=examples/terraform validate
 ```
 
-Apply the example from that directory using the key administrator role.
-Record the `key_arn` and `instance_role_arn` outputs with the signer.
-After provisioning, create a local `policy-inputs.json` using these
-fields.
+Apply with the key administrator role. Review the plan and confirm it
+when Terraform prompts. Record both outputs with the signer.
+
+```sh
+terraform -chdir=examples/terraform apply
+KEY_ARN="$(terraform -chdir=examples/terraform output -raw key_arn)"
+ROLE_ARN="$(terraform -chdir=examples/terraform output -raw instance_role_arn)"
+```
+
+Create a local `policy-inputs.json` using these fields.
 
 | Field | Value |
 | --- | --- |
@@ -224,7 +230,7 @@ docker compose config --quiet
 docker compose up -d launcher
 ```
 
-For Docker alone, from the directory with the seccomp file use:
+For Docker alone, run this from the directory with the seccomp file.
 
 ```sh
 docker run -d --name cloudsign-launcher \
@@ -321,13 +327,14 @@ available database with its older record.
 
 Obtain the release manifest and its approved PCR8 and expiry date from
 the publisher once these are available. Extract the EIF for your
-architecture from the distributed image and inspect it:
+architecture from the distributed image and inspect it.
 
 ```sh
 nitro-cli describe-eif --eif-path enclave.eif
 ```
 
-Check the signature result and compare `Measurements.PCR8` with the
+Require `IsSigned` and `SignatureCheck` to both be true. Compare
+`Measurements.PCR8` with the
 published approved value. In strict mode compare PCR0, PCR1 and PCR2
 with the same release as well. Never use a debug image for a signer.
 
