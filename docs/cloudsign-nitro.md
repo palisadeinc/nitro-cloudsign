@@ -4,7 +4,9 @@ A signed release is required to run this setup. The signed image, approved
 certificate measurement and expiry date, and release manifest have yet to
 be published. The current launcher package can start a bootable enclave
 image. The signer config, state, log, health and drain channels described
-below require a release that includes them.
+below require a release that includes them. Device approval also requires
+a later release that shows the pending device's fingerprint to the
+approving administrator.
 
 ## Prepare the signer
 
@@ -44,14 +46,16 @@ database, management interfaces and health port private.
 Run every Terraform command for that signer, including later re-applies,
 from its own clone. Changing `name` in an existing deployment replaces
 the role and updates the existing key policy and host for the new role.
-A successful policy check against the new settings can miss the takeover.
+A successful policy check against the new settings cannot show that
+they have taken over the first signer's key and host.
 
 By default, the clone holds the only Terraform state for this signer.
 Back up `examples/terraform/terraform.tfstate` and `terraform.tfvars`
-securely, or configure a remote backend with a separate state key per
-signer and back up the settings. Never delete the clone or run `git clean`
-in it. Git ignores both files, so `git clean -fdx` removes them without
-asking. Do not copy a checkout or its `examples/terraform` directory to
+securely, or configure a remote backend with a separate state path
+(the backend's `key` setting) for each signer and back up the settings.
+Never delete the clone or run `git clean` in it. Git ignores both files,
+so `git clean -fdx` removes them without asking.
+Do not copy a checkout or its `examples/terraform` directory to
 start another signer. A copy carries the state with it. Do not use Terraform
 workspaces here because every workspace reads the same `terraform.tfvars`.
 
@@ -145,8 +149,8 @@ strict_measurements = {
 }
 ```
 
-From the repository root, initialize and validate the example. Review
-the variables and resources before applying it in your account.
+Initialize and validate the example. Review the variables and resources
+before applying it in your account.
 
 ```sh
 terraform -chdir="$REPO/examples/terraform" init
@@ -366,7 +370,10 @@ test -s ./config.blob && test "$(wc -c < ./config.blob)" -le 65536
 separate directory, then return to the directory containing the blob.
 Start one enclave. Use a clock synchronized to UTC and record the start
 immediately before launching so the window includes the first KMS calls.
-For Compose, validate the resolved settings first.
+
+### Start with Compose
+
+Validate the resolved settings first.
 
 ```sh
 docker compose config --quiet
@@ -422,7 +429,7 @@ docker logs --tail 100 cloudsign-launcher
 
 ## Verify and approve the device
 
-### Operator
+### Operator (who set up this signer)
 
 As soon as the paired device is pending approval, run these on the host
 in the launch shell. Copy the two times and the running enclave's
@@ -434,6 +441,13 @@ BOOT_END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '%s %s\n' "$BOOT_START" "$BOOT_END"
 nitro-cli describe-enclaves
 ```
+
+After recording `BOOT_END`, wait for CloudTrail delivery before running
+`device verify`. Delivery averages about five minutes, but there is no
+guaranteed upper bound. Events can arrive out of order. Waiting reduces
+the risk of missing a warning or seeing a misleading count. If you ran
+the command early, run it again after the wait with the same boot window.
+Use only the later run's fingerprint and warnings for the handoff.
 
 On the workstation in `$SIGNER_DIR`, use the original `KEY_ARN` from
 your provisioning record and AWS credentials with
@@ -455,20 +469,37 @@ delivery is delayed, retry with the same boot window.
 Read stderr for warnings and the verified event. Warnings appear before
 the `Verified` line. Record the event ID and compare the denial count
 with the [expected probes](#monitor-and-troubleshoot). The line about
-ordering appears only when events share a timestamp.
+ordering appears only when events share a timestamp. In this example,
+only the last line goes to stdout.
 
 ```text
-Verified CloudTrail event <id> at <time>. Found <count> denied calls for the role session in the boot window.
+Warning: denied non-probe call PutKeyPolicy (event <id> at <time>). Re-run policy check before approving.
+Verified CloudTrail event <id> at <time>. Found <count> denied probe calls for the role session in the boot window.
 CloudTrail cannot show the order of calls recorded in the same second.
+<64 lowercase hex characters>
 ```
 
 An event warning names the operation, event ID and UTC time for a
 successful KMS call in this session without the selected enclave's
 attestation or a denied operation outside the four probes. A count
 above four denied probes per successful attested call by the selected
-enclave also triggers a warning. Warnings still allow the fingerprint
-to print. Investigate the activity
-and re-run `policy check` before approval.
+enclave also triggers a warning. An early count warning can occur if
+CloudTrail delivers denials before the attested calls. If that warning
+disappears on the later run with the same window, it needs no action.
+
+Warnings still allow the fingerprint to print. Investigate every warning
+on the run you use for the handoff, including any new warnings. Then
+have the key administrator check the live policy with this command. Use
+the original key ARN and saved policy inputs in `$SIGNER_DIR`.
+
+```sh
+"$CTL" policy check "$KEY_ARN" < policy-inputs.json
+```
+
+Do not [re-apply Terraform](#re-apply-a-policy-change) to clear a warning.
+It could overwrite an unauthorized policy change before the check can
+detect it. Wait until the investigation is complete and the subsequent
+check passes before sending the fingerprint.
 
 The host can forge the signer's start-up logs. Outside an enclave, the
 signer's log is the only second source and confirms only what that
@@ -476,13 +507,26 @@ signer reported. For an enclave signer, use the fingerprint from
 `device verify`. The attested GenerateDataKey event ties it to the
 enclave and the approved measurements on your key.
 
-Send this fingerprint to the admin who will approve the device, over a
-channel you both trust.
+Send `pairing.deviceId` from the config, the attested fingerprint and
+any warning lines from that run to the platform administrator over a
+channel you both trust. If there were warnings, confirm that you
+investigated the activity and that the key administrator's subsequent
+`policy check` passed.
 
-### Admin
+### Platform administrator (who approves devices)
 
-Approve and enable the device only if the fingerprint the platform holds
-for the pending device exactly matches the one the operator sent.
+The approval screen will show the fingerprint in a later release.
+If the platform shows no fingerprint for the pending device, do not approve.
+
+Compare the fingerprint for the pending device identified by
+`pairing.deviceId` with the one the operator sent. If the fingerprints
+differ, do not approve. Another signer may have paired with the pairing
+key, or the host may be running another copy. Because the two causes
+cannot be told apart, treat the pairing key as exposed.
+
+If the operator reports a warning, do not approve until they report
+that the activity was investigated and `policy check` passed after it.
+Approve and enable the device only if the fingerprints match exactly.
 
 ## Re-issue the config
 
