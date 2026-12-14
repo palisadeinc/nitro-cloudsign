@@ -95,7 +95,7 @@ func hostPreflight(ctx context.Context, args []string, output io.Writer) error {
 		command: func(ctx context.Context, name string, args ...string) error {
 			return exec.CommandContext(ctx, name, args...).Run()
 		},
-		settings: ec2HostSettings,
+		settings: readHostSettings,
 	}, output)
 }
 
@@ -160,7 +160,7 @@ func freeHugePages() (int, error) {
 	return totalKiB / 1024, nil
 }
 
-func ec2HostSettings(ctx context.Context) (hostSettings, error) {
+func readHostSettings(ctx context.Context) (hostSettings, error) {
 	local := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
 		DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
 	}}
@@ -170,7 +170,7 @@ func ec2HostSettings(ctx context.Context) (hostSettings, error) {
 	})
 	identity, err := metadata.GetInstanceIdentityDocument(ctx, nil)
 	if err != nil {
-		return hostSettings{}, errors.New("cannot read EC2 instance identity via IMDSv2. Check the metadata endpoint and instance role")
+		return hostSettings{}, errors.New("cannot read EC2 instance identity via IMDSv2. Enable the metadata HTTP endpoint and check the instance role")
 	}
 	region := identity.Region
 	if strings.ContainsAny(region, "/.:@") || region == "" {
@@ -198,6 +198,10 @@ func ec2HostSettings(ctx context.Context) (hostSettings, error) {
 		}
 		return nil
 	}
+	return ec2HostSettings(identity.InstanceID, identity.InstanceType, query)
+}
+
+func ec2HostSettings(id, kind string, query func(string, url.Values, any) error) (hostSettings, error) {
 	var instance struct {
 		Instances []struct {
 			ID       string `xml:"instanceId"`
@@ -209,11 +213,11 @@ func ec2HostSettings(ctx context.Context) (hostSettings, error) {
 			State    string `xml:"metadataOptions>state"`
 		} `xml:"reservationSet>item>instancesSet>item"`
 	}
-	if err := query("DescribeInstances", url.Values{"InstanceId.1": {identity.InstanceID}}, &instance); err != nil {
+	if err := query("DescribeInstances", url.Values{"InstanceId.1": {id}}, &instance); err != nil {
 		return hostSettings{}, err
 	}
-	if len(instance.Instances) != 1 || instance.Instances[0].ID != identity.InstanceID ||
-		instance.Instances[0].Type == "" || instance.Instances[0].Type != identity.InstanceType {
+	if len(instance.Instances) != 1 || instance.Instances[0].ID != id ||
+		instance.Instances[0].Type == "" || instance.Instances[0].Type != kind {
 		return hostSettings{}, errors.New("DescribeInstances did not confirm the host instance ID and type")
 	}
 	actual := instance.Instances[0]

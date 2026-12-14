@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -19,13 +18,15 @@ import (
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 
-	err := dispatch(ctx, os.Args[1:], os.Stdin, os.Stdout)
+	err := dispatch(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	cancel()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cloudsignctl:", err)
 		os.Exit(1)
 	}
 }
+
+type wrapperFactory func(context.Context, string) (configblob.KeyWrapper, error)
 
 func adminWrapper(ctx context.Context, region string) (configblob.KeyWrapper, error) {
 	cfg, err := loadAdminConfig(ctx, region)
@@ -35,7 +36,7 @@ func adminWrapper(ctx context.Context, region string) (configblob.KeyWrapper, er
 	return configblob.KMSWrapper{Client: kms.NewFromConfig(cfg)}, nil
 }
 
-func run(ctx context.Context, args []string, input io.Reader, output io.Writer, newWrapper func(context.Context, string) (configblob.KeyWrapper, error)) error {
+func run(ctx context.Context, args []string, input io.Reader, output, status io.Writer, newWrapper wrapperFactory) error {
 	const usage = "usage: cloudsignctl seal [--previous-sequence N] [--paired] < config.json > config.blob"
 	if len(args) == 0 || args[0] != "seal" {
 		return sealInputError{usage}
@@ -82,10 +83,11 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 	if *paired {
 		c.Pairing.ClientSecret = ""
 	}
-	// DecodeConfig has already required a full KMS ARN. No region flag or host
-	// input can disagree with the sealed config.
-	region := strings.Split(c.KeyARN, ":")[3]
-	wrapper, err := newWrapper(ctx, region)
+	location, err := parseKeyARN(c.KeyARN)
+	if err != nil {
+		return sealInputError{err.Error()}
+	}
+	wrapper, err := newWrapper(ctx, location.region)
 	if err != nil {
 		return fmt.Errorf("load admin credentials: %w", err)
 	}
@@ -100,5 +102,6 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 	if n != len(blob) {
 		return io.ErrShortWrite
 	}
-	return nil
+	_, err = fmt.Fprintf(status, "Sealed sequence %d. Set sequence in your retained config to this value.\n", c.Sequence)
+	return err
 }

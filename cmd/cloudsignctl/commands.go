@@ -10,19 +10,10 @@ import (
 	"github.com/palisadeinc/nitro-cloudsign/v2/internal/keypolicy"
 )
 
-func dispatch(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
+func dispatch(ctx context.Context, args []string, input io.Reader, output, status io.Writer) error {
 	switch {
 	case len(args) > 0 && args[0] == "seal":
-		if err := run(ctx, args, input, output, adminWrapper); err != nil {
-			// SDK/provider and IO errors may include sensitive data. Show only
-			// local input errors whose text is produced by this command.
-			var safe sealInputError
-			if errors.As(err, &safe) {
-				return safe
-			}
-			return errors.New("failed to read, seal or write config")
-		}
-		return nil
+		return sealCommand(ctx, args, input, output, status, adminWrapper)
 	case len(args) == 2 && args[0] == "policy" && args[1] == "render":
 		return renderPolicy(input, output)
 	case len(args) >= 2 && args[0] == "policy" && args[1] == "check":
@@ -34,6 +25,19 @@ func dispatch(ctx context.Context, args []string, input io.Reader, output io.Wri
 	default:
 		return errors.New("usage: cloudsignctl seal | preflight | policy render | policy check | device verify")
 	}
+}
+
+func sealCommand(ctx context.Context, args []string, input io.Reader, output, status io.Writer, newWrapper wrapperFactory) error {
+	if err := run(ctx, args, input, output, status, newWrapper); err != nil {
+		// SDK/provider and IO errors may include sensitive data. Show only
+		// local input errors whose text is produced by this command.
+		var safe sealInputError
+		if errors.As(err, &safe) {
+			return safe
+		}
+		return errors.New("failed to read, seal or write config")
+	}
+	return nil
 }
 
 type sealInputError struct{ message string }

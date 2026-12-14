@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -35,22 +37,71 @@ func parseKeyARN(value string) (keyLocation, error) {
 	return keyLocation{partition: m[1], region: m[2], account: m[3]}, nil
 }
 
+func (location keyLocation) checkRole(arn string) error {
+	prefix := "arn:" + location.partition + ":iam::" + location.account + ":role/"
+	if !strings.HasPrefix(arn, prefix) {
+		return errors.New("the instance role must belong to the key's account")
+	}
+	return nil
+}
+
 func loadAdminConfig(ctx context.Context, region string) (aws.Config, error) {
 	return awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region),
 		awsconfig.WithEC2IMDSClientEnableState(imds.ClientDisabled),
 		awsconfig.WithHTTPClient(awshttp.NewBuildableClient()))
 }
 
-// signedAWS sends the few read-only IAM and CloudTrail operations used here
+// signedAWS sends the few read-only IAM, EC2 and CloudTrail operations used here
 // using the existing SDK transport and credentials.
 func signedAWS(ctx context.Context, cfg aws.Config, service, region, endpoint, contentType, target string, body []byte) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
+		data, status, err := sendAWS(ctx, cfg, service, region, endpoint, contentType, target, body)
+		if err != nil {
+			return nil, err
+		}
+		if status == http.StatusOK {
+			return data, nil
+		}
+		code := awsErrorCode(data)
+		retry := status == http.StatusTooManyRequests || status >= 500 || strings.HasPrefix(code, "Throttl") || code == "RequestLimitExceeded"
+		if !retry || attempt >= 2 {
+			return nil, fmt.Errorf("%s refused the request (HTTP %d, %s)", service, status, code)
+		}
+		select {
+		case <-time.After(time.Second << attempt):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// Return only the service code. Messages can contain request details.
+func awsErrorCode(data []byte) string {
+	var problem struct {
+		Type string `json:"__type"`
+		Code string `json:"code"`
+		IAM  string `xml:"Error>Code"`
+		EC2  string `xml:"Errors>Error>Code"`
+	}
+	if json.Unmarshal(data, &problem) != nil && xml.Unmarshal(data, &problem) != nil {
+		return "unknown error"
+	}
+	for _, code := range []string{problem.Type, problem.Code, problem.IAM, problem.EC2} {
+		if code != "" {
+			return code[strings.LastIndexByte(code, '#')+1:]
+		}
+	}
+	return "unknown error"
+}
+
+func sendAWS(ctx context.Context, cfg aws.Config, service, region, endpoint, contentType, target string, body []byte) ([]byte, int, error) {
 	credentials, err := cfg.Credentials.Retrieve(ctx)
 	if err != nil {
-		return nil, errors.New("cannot load administrator AWS credentials")
+		return nil, 0, errors.New("cannot load AWS credentials")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+endpoint+"/", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", contentType)
 	if target != "" {
@@ -58,20 +109,20 @@ func signedAWS(ctx context.Context, cfg aws.Config, service, region, endpoint, c
 	}
 	sum := sha256.Sum256(body)
 	if err := v4.NewSigner().SignHTTP(ctx, credentials, req, hex.EncodeToString(sum[:]), service, region, time.Now()); err != nil {
-		return nil, errors.New("cannot sign administrator AWS request")
+		return nil, 0, errors.New("cannot sign AWS request")
 	}
 	response, err := cfg.HTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach %s", service)
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		return nil, 0, fmt.Errorf("cannot reach %s", service)
 	}
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s refused the request (HTTP %d)", service, response.StatusCode)
-	}
 	const limit = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || len(data) > limit {
-		return nil, fmt.Errorf("cannot read %s response", service)
+		return nil, 0, fmt.Errorf("cannot read %s response", service)
 	}
-	return data, nil
+	return data, response.StatusCode, nil
 }

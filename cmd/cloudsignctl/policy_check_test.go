@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -16,41 +17,88 @@ import (
 )
 
 type recordedKey struct {
-	policy string
-	grants []types.GrantListEntry
+	policy        string
+	grants        kms.ListGrantsOutput
+	metadata      types.KeyMetadata
+	ramError      error
+	describeError error
 }
 
 func (r recordedKey) DescribeKey(context.Context, *kms.DescribeKeyInput, ...func(*kms.Options)) (*kms.DescribeKeyOutput, error) {
-	return &kms.DescribeKeyOutput{KeyMetadata: &types.KeyMetadata{
-		Arn: aws.String(exampleKey), KeySpec: types.KeySpecSymmetricDefault, KeyUsage: types.KeyUsageTypeEncryptDecrypt,
-		KeyManager: types.KeyManagerTypeCustomer, KeyState: types.KeyStateEnabled,
-	}}, nil
+	return &kms.DescribeKeyOutput{KeyMetadata: &r.metadata}, r.describeError
 }
 
-func (r recordedKey) GetKeyPolicy(context.Context, *kms.GetKeyPolicyInput, ...func(*kms.Options)) (*kms.GetKeyPolicyOutput, error) {
-	return &kms.GetKeyPolicyOutput{Policy: &r.policy}, nil
+func (r recordedKey) GetKeyPolicy(_ context.Context, in *kms.GetKeyPolicyInput, _ ...func(*kms.Options)) (*kms.GetKeyPolicyOutput, error) {
+	switch aws.ToString(in.PolicyName) {
+	case "AWS_RAM":
+		return &kms.GetKeyPolicyOutput{Policy: aws.String("{}")}, r.ramError
+	case "default":
+		return &kms.GetKeyPolicyOutput{Policy: &r.policy}, nil
+	default:
+		return nil, errors.New("unexpected policy name")
+	}
 }
 
 func (r recordedKey) ListGrants(context.Context, *kms.ListGrantsInput, ...func(*kms.Options)) (*kms.ListGrantsOutput, error) {
-	return &kms.ListGrantsOutput{Grants: r.grants}, nil
+	return &r.grants, nil
 }
+
+type readDenied struct{}
+
+func (readDenied) ErrorCode() string { return "AccessDeniedException" }
+func (readDenied) Error() string     { return "access denied" }
 
 func TestPolicyCommands(t *testing.T) {
 	parameters := examplePolicy()
 	input, err := json.Marshal(parameters)
 	require.NoError(t, err)
 	var output bytes.Buffer
-	require.NoError(t, dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output))
-	good := recordedKey{policy: output.String()}
+	require.NoError(t, dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, io.Discard))
+	good := recordedKey{policy: output.String(), ramError: &types.NotFoundException{}, metadata: types.KeyMetadata{
+		Arn: aws.String(exampleKey), KeySpec: types.KeySpecSymmetricDefault, KeyUsage: types.KeyUsageTypeEncryptDecrypt, MultiRegion: aws.Bool(false),
+		KeyManager: types.KeyManagerTypeCustomer, KeyState: types.KeyStateEnabled, Origin: types.OriginTypeAwsKms,
+	}}
 	document, err := keypolicy.Render(parameters)
 	require.NoError(t, err)
 	require.JSONEq(t, string(document), good.policy)
 	emptyRole := func(context.Context, string) error { return nil }
 	require.NoError(t, checkPolicy(t.Context(), exampleKey, parameters, good, emptyRole))
 
-	grant := good
-	grant.grants = []types.GrantListEntry{{GrantId: aws.String("example")}}
-	require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, parameters, grant, emptyRole), "grant")
+	for name, mutate := range map[string]func(*types.KeyMetadata){
+		"wrong ARN":      func(m *types.KeyMetadata) { m.Arn = aws.String(exampleKey[:len(exampleKey)-1] + "9") },
+		"multi-Region":   func(m *types.KeyMetadata) { m.MultiRegion = aws.Bool(true) },
+		"disabled":       func(m *types.KeyMetadata) { m.KeyState = types.KeyStateDisabled },
+		"asymmetric":     func(m *types.KeyMetadata) { m.KeySpec = "RSA_2048" },
+		"usage":          func(m *types.KeyMetadata) { m.KeyUsage = "SIGN_VERIFY" },
+		"manager":        func(m *types.KeyMetadata) { m.KeyManager = "AWS" },
+		"imported":       func(m *types.KeyMetadata) { m.Origin = "EXTERNAL" },
+		"CloudHSM":       func(m *types.KeyMetadata) { m.Origin = "AWS_CLOUDHSM" },
+		"external store": func(m *types.KeyMetadata) { m.Origin = "EXTERNAL_KEY_STORE" },
+		"missing origin": func(m *types.KeyMetadata) { m.Origin = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := good
+			mutate(&bad.metadata)
+			require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, parameters, bad, emptyRole), "expected the named")
+		})
+	}
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*recordedKey)
+	}{
+		{"grant", "grant", func(k *recordedKey) { k.grants.Grants = []types.GrantListEntry{{GrantId: aws.String("example")}} }},
+		{"truncated", "grant", func(k *recordedKey) { k.grants.Truncated = true }},
+		{"marker", "grant", func(k *recordedKey) { k.grants.NextMarker = aws.String("next") }},
+		{"shared", "AWS_RAM", func(k *recordedKey) { k.ramError = nil }},
+		{"unknown sharing", "cannot rule out", func(k *recordedKey) { k.ramError = errors.New("unavailable") }},
+		{"denied", "only the key administrator", func(k *recordedKey) { k.describeError = readDenied{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := good
+			tc.change(&bad)
+			require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, parameters, bad, emptyRole), tc.reason)
+		})
+	}
 	roleError := errors.New("instance role grants KMS")
 	require.ErrorIs(t, checkPolicy(t.Context(), exampleKey, parameters, good, func(context.Context, string) error { return roleError }), roleError)
 
@@ -61,7 +109,8 @@ func TestPolicyCommands(t *testing.T) {
 		"network allow":    {"\"purpose\": \"cloudsign-config-blob-key\"", "\"aws:SourceVpce\": \"vpce-EXAMPLE\""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			bad := recordedKey{policy: strings.Replace(good.policy, replacement[0], replacement[1], 1)}
+			bad := good
+			bad.policy = strings.Replace(good.policy, replacement[0], replacement[1], 1)
 			if name == "network allow" {
 				var parsed map[string]any
 				require.NoError(t, json.Unmarshal([]byte(good.policy), &parsed))
@@ -91,4 +140,22 @@ func TestIAMRejectsKMSAllows(t *testing.T) {
 		require.Error(t, checkIdentityPolicy(`{"Statement":`+statement+`}`))
 	}
 	require.NoError(t, checkIdentityPolicy(`{"Statement":[{"Effect":"Allow","Action":["ec2:DescribeInstances","ec2:DescribeInstanceTypes"],"Resource":"*"},{"Effect":"Deny","Action":"kms:*","Resource":"*"}]}`))
+}
+
+func TestPolicyCheckArguments(t *testing.T) {
+	for _, tc := range []struct {
+		args          []string
+		input, reason string
+	}{
+		{nil, "", "usage:"},
+		{[]string{exampleKey, "extra"}, "", "usage:"},
+		{[]string{"invalid"}, "", "key ARN"},
+		{[]string{exampleKey}, "bad", "JSON"},
+		{[]string{exampleKey}, `{"instance_role":"arn:aws-cn:iam::123456789012:role/signer"}`, "key's account"},
+	} {
+		var out bytes.Buffer
+		err := dispatch(t.Context(), append([]string{"policy", "check"}, tc.args...), strings.NewReader(tc.input), &out, io.Discard)
+		require.ErrorContains(t, err, tc.reason)
+		require.Empty(t, out.String())
+	}
 }

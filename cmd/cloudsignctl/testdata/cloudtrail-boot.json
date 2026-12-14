@@ -103,5 +103,69 @@
     },
     "errorCode": "AccessDenied",
     "requestParameters": null
+  },
+  {
+    "eventID": "00000000-0000-4000-8000-000000000006",
+    "eventTime": "2026-01-01T00:00:01Z",
+    "eventSource": "kms.amazonaws.com",
+    "eventName": "Decrypt",
+    "awsRegion": "eu-west-2",
+    "recipientAccountId": "123456789012",
+    "userIdentity": {
+      "arn": "arn:aws:sts::123456789012:assumed-role/signer/i-0123456789abcdef0",
+      "sessionContext": {
+        "sessionIssuer": {
+          "arn": "arn:aws:iam::123456789012:role/signer"
+        }
+      }
+    },
+    "requestParameters": {
+      "keyId": "arn:aws:kms:eu-west-2:123456789012:key/12345678-1234-1234-1234-123456789012",
+      "encryptionContext": {
+        "purpose": "cloudsign-config-blob-key"
+      }
+    },
+    "additionalEventData": {
+      "recipient": {
+        "attestationDocumentModuleId": "i-0123456789abcdef0-enc01abcdef00000000",
+        "attestationDocumentEnclaveImageDigest": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "attestationDocumentEnclavePCR1": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC",
+        "attestationDocumentEnclavePCR2": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD",
+        "attestationDocumentEnclavePCR3": "E4gzj8ibk+Bd3LJtmVjAH3MvReDRLXJVaHg5BKeDZuuqXfIY0Jl3StXvad2mPIng",
+        "attestationDocumentEnclavePCR8": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6ur"
+      }
+    }
+  },
+  {
+    "eventID": "00000000-0000-4000-8000-000000000007",
+    "eventTime": "2026-01-01T00:00:01Z",
+    "eventSource": "kms.amazonaws.com",
+    "eventName": "GenerateDataKey",
+    "awsRegion": "eu-west-2",
+    "recipientAccountId": "123456789012",
+    "userIdentity": {
+      "arn": "arn:aws:sts::123456789012:assumed-role/signer/i-0123456789abcdef0",
+      "sessionContext": {
+        "sessionIssuer": {
+          "arn": "arn:aws:iam::123456789012:role/signer"
+        }
+      }
+    },
+    "requestParameters": {
+      "keyId": "arn:aws:kms:eu-west-2:123456789012:key/12345678-1234-1234-1234-123456789012",
+      "encryptionContext": {
+        "purpose": "cloudsign-store-data-key"
+      }
+    },
+    "additionalEventData": {
+      "recipient": {
+        "attestationDocumentModuleId": "i-0123456789abcdef0-enc01abcdef00000000",
+        "attestationDocumentEnclaveImageDigest": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+        "attestationDocumentEnclavePCR1": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC",
+        "attestationDocumentEnclavePCR2": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD",
+        "attestationDocumentEnclavePCR3": "E4gzj8ibk+Bd3LJtmVjAH3MvReDRLXJVaHg5BKeDZuuqXfIY0Jl3StXvad2mPIng",
+        "attestationDocumentEnclavePCR8": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6ur"
+      }
+    }
   }
 ]

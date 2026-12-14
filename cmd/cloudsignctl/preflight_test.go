@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
+	"net/url"
 	"os"
 	"testing"
 
@@ -34,8 +36,16 @@ func TestPreflightHostChecks(t *testing.T) {
 				"HTTP endpoint":          func(check *localChecks) { good.endpoint = "disabled" },
 				"tokens":                 func(check *localChecks) { good.tokens = "optional" },
 				"hop limit":              func(check *localChecks) { good.hopLimit = 1 },
-				"/dev/vsock": func(check *localChecks) {
-					check.stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+				"/dev/vsock":             missingDevice("/dev/vsock"),
+				"/dev/nitro_enclaves":    missingDevice("/dev/nitro_enclaves"),
+				"CPU pool":               func(check *localChecks) { check.cpus = func() (int, error) { return 1, nil } },
+				"nitro-cli": func(check *localChecks) {
+					check.command = func(_ context.Context, name string, _ ...string) error {
+						if name == "nitro-cli" {
+							return errors.New("unavailable")
+						}
+						return nil
+					}
 				},
 				"huge pages": func(check *localChecks) { check.memory = func() (int, error) { return 512, nil } },
 				"Docker Engine": func(check *localChecks) {
@@ -57,6 +67,50 @@ func TestPreflightHostChecks(t *testing.T) {
 					require.Empty(t, out.String())
 				})
 			}
+		})
+	}
+}
+
+func missingDevice(path string) func(*localChecks) {
+	return func(check *localChecks) {
+		check.stat = func(name string) (os.FileInfo, error) {
+			if name == path {
+				return nil, os.ErrNotExist
+			}
+			return deviceInfo{}, nil
+		}
+	}
+}
+
+func TestEC2HostSettings(t *testing.T) {
+	for _, state := range []string{"pending", "applied"} {
+		t.Run(state, func(t *testing.T) {
+			query := func(action string, params url.Values, out any) error {
+				switch action {
+				case "DescribeInstances":
+					require.Equal(t, "host", params.Get("InstanceId.1"))
+					return xml.Unmarshal([]byte(`<DescribeInstancesResponse><reservationSet><item><instancesSet><item>
+ <instanceId>host</instanceId><instanceType>c7g.xlarge</instanceType>
+ <enclaveOptions><enabled>true</enabled></enclaveOptions>
+ <metadataOptions><httpEndpoint>enabled</httpEndpoint><httpTokens>required</httpTokens>
+ <httpPutResponseHopLimit>2</httpPutResponseHopLimit><state>`+state+`</state></metadataOptions>
+ </item></instancesSet></item></reservationSet></DescribeInstancesResponse>`), out)
+				case "DescribeInstanceTypes":
+					require.Equal(t, "c7g.xlarge", params.Get("InstanceType.1"))
+					return xml.Unmarshal([]byte(`<DescribeInstanceTypesResponse><instanceTypeSet><item>
+ <instanceType>c7g.xlarge</instanceType><nitroEnclavesSupport>supported</nitroEnclavesSupport>
+ </item></instanceTypeSet></DescribeInstanceTypesResponse>`), out)
+				default:
+					return errors.New("unexpected query")
+				}
+			}
+			got, err := ec2HostSettings("host", "c7g.xlarge", query)
+			if state == "pending" {
+				require.ErrorContains(t, err, "not applied")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, hostSettings{instanceType: "c7g.xlarge", endpoint: "enabled", tokens: "required", hopLimit: 2, enclaves: true, typeSupportsEnclaves: true}, got)
 		})
 	}
 }

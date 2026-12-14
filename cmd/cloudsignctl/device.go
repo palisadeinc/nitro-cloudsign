@@ -69,6 +69,7 @@ type trailResult struct {
 	event    trailEvent
 	denied   int
 	sameTick bool
+	warnings []string
 }
 
 func canonicalEnclave(id string) (string, string) {
@@ -87,6 +88,7 @@ func (check deviceCheck) sessionARN() string {
 func (check deviceCheck) verify(events []trailEvent) (trailResult, error) {
 	var result trailResult
 	var mismatch error
+	var foreignAnnouncement bool
 	var matches int
 	ticks := make(map[time.Time]bool)
 	seen := make(map[string]trailEvent)
@@ -110,18 +112,33 @@ func (check deviceCheck) verify(events []trailEvent) (trailResult, error) {
 		if event.ErrorCode != "" {
 			// Denied requests can omit the key, request parameters and
 			// measurements. They are diagnostics for the session and window.
-			if (event.ErrorCode == "AccessDenied" || event.ErrorCode == "AccessDeniedException") && isProbe(event.Name) {
-				result.denied++
+			if event.ErrorCode == "AccessDenied" || event.ErrorCode == "AccessDeniedException" {
+				if isProbe(event.Name) {
+					result.denied++
+				} else {
+					result.warnings = append(result.warnings, "denied non-probe call "+event.Name)
+				}
 			}
 			continue
 		}
 		purpose := event.Request.Context["purpose"]
 		module, _ := canonicalEnclave(event.Details.Recipient.Module)
-		malformedAnnouncement := event.Name == "GenerateDataKey" && purpose != "cloudsign-store-data-key" && module == check.enclave
+		if module != check.enclave {
+			detail := " from another enclave"
+			if module == "" {
+				detail = " without a valid enclave attestation ID"
+			}
+			result.warnings = append(result.warnings, "successful "+event.Name+detail)
+			if purpose == announcePurpose {
+				foreignAnnouncement = true
+			}
+			continue
+		}
+		malformedAnnouncement := event.Name == "GenerateDataKey" && purpose != "cloudsign-store-data-key"
 		if purpose != announcePurpose && !malformedAnnouncement {
 			continue
 		}
-		if err := check.match(event, module); err != nil {
+		if err := check.match(event); err != nil {
 			mismatch = err
 			continue
 		}
@@ -130,11 +147,13 @@ func (check deviceCheck) verify(events []trailEvent) (trailResult, error) {
 	}
 	switch {
 	case matches > 1 || (matches == 1 && mismatch != nil):
-		return trailResult{}, errors.New("ambiguous CloudTrail announcements in the boot window")
+		return trailResult{}, errors.New("found more than one fingerprint announcement. Narrow the window to one boot")
 	case matches == 1:
 		return result, nil
 	case mismatch != nil:
 		return trailResult{}, mismatch
+	case foreignAnnouncement:
+		return trailResult{}, errors.New("CloudTrail attestation is missing the expected enclave ID")
 	default:
 		return trailResult{}, errors.New("no successful fingerprint announcement found for the instance role session in the boot window")
 	}
@@ -148,7 +167,7 @@ func isProbe(operation string) bool {
 	return false
 }
 
-func (check deviceCheck) match(event trailEvent, module string) error {
+func (check deviceCheck) match(event trailEvent) error {
 	r := event.Details.Recipient
 	switch {
 	case event.Account != check.location.account:
@@ -165,8 +184,6 @@ func (check deviceCheck) match(event trailEvent, module string) error {
 		return errors.New("CloudTrail request is missing the fingerprint purpose")
 	case len(event.Request.Context) != 2 || event.Request.Context["public_key_hash"] != check.hash:
 		return errors.New("CloudTrail encryption context fingerprint differs from the platform publicKeyHash")
-	case module == "" || module != check.enclave:
-		return errors.New("CloudTrail attestation is missing the expected enclave ID")
 	case !matchDigest(r.PCR8, check.policy.Certificates...):
 		return errors.New("CloudTrail attestation is missing an approved PCR8 signing certificate measurement")
 	case !matchDigest(r.PCR3, keypolicy.RoleMeasurement(check.policy.InstanceRole)):
@@ -255,13 +272,20 @@ func lookupTrail(ctx context.Context, cfg aws.Config, check deviceCheck) ([]trai
 }
 
 func deviceVerifyCommand(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
-	if err := runDeviceVerify(ctx, args, input, output); err != nil {
+	check, err := parseDeviceArgs(args)
+	if err != nil {
+		return err
+	}
+	if err := runDeviceVerify(ctx, check, input, output); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			err = errors.New("CloudTrail lookup timed out. Narrow the boot window and retry")
+		}
 		return fmt.Errorf("%w. Do not approve the device", err)
 	}
 	return nil
 }
 
-func runDeviceVerify(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
+func parseDeviceArgs(args []string) (deviceCheck, error) {
 	flags := flag.NewFlagSet("device verify", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var check deviceCheck
@@ -270,37 +294,40 @@ func runDeviceVerify(ctx context.Context, args []string, input io.Reader, output
 	enclave := flags.String("enclave-id", "", "enclave ID from the launch")
 	start := flags.String("start", "", "start of the boot window in RFC3339")
 	end := flags.String("end", "", "end of the boot window in RFC3339")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
-		return errors.New("usage: cloudsignctl device verify --key-arn ARN --public-key-hash HASH --enclave-id ID --start TIME --end TIME < policy-inputs.json")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || check.key == "" || check.hash == "" || *enclave == "" || *start == "" || *end == "" {
+		return deviceCheck{}, errors.New("usage: cloudsignctl device verify --key-arn ARN --public-key-hash HASH --enclave-id ID --start TIME --end TIME < policy-inputs.json")
 	}
 	location, err := parseKeyARN(check.key)
 	if err != nil {
-		return err
+		return deviceCheck{}, err
 	}
 	check.location = location
 	check.enclave, check.instance = canonicalEnclave(*enclave)
 	if check.enclave == "" || !deviceHash.MatchString(check.hash) {
-		return errors.New("supply a Nitro enclave ID and the pending device's lowercase hex publicKeyHash")
+		return deviceCheck{}, errors.New("supply a Nitro enclave ID and the pending device's lowercase hex publicKeyHash")
 	}
 	check.start, err = time.Parse(time.RFC3339, *start)
 	if err != nil {
-		return errors.New("invalid boot start time")
+		return deviceCheck{}, errors.New("invalid boot start time")
 	}
 	check.end, err = time.Parse(time.RFC3339, *end)
 	if err != nil || !check.start.Before(check.end) || check.start.Nanosecond() != 0 || check.end.Nanosecond() != 0 {
-		return errors.New("use a boot window in whole RFC3339 seconds with start before end")
+		return deviceCheck{}, errors.New("use a boot window in whole RFC3339 seconds with start before end")
 	}
+	return check, nil
+}
+
+func runDeviceVerify(ctx context.Context, check deviceCheck, input io.Reader, output io.Writer) error {
 	if err := readJSON(input, &check.policy, 32<<10); err != nil {
 		return errors.New("device verify requires policy inputs as JSON on stdin")
 	}
 	if _, err := keypolicy.Render(check.policy); err != nil {
 		return err
 	}
-	rolePrefix := "arn:" + location.partition + ":iam::" + location.account + ":role/"
-	if !strings.HasPrefix(check.policy.InstanceRole, rolePrefix) {
-		return errors.New("the instance role must belong to the key's account")
+	if err := check.location.checkRole(check.policy.InstanceRole); err != nil {
+		return err
 	}
-	cfg, err := loadAdminConfig(ctx, location.region)
+	cfg, err := loadAdminConfig(ctx, check.location.region)
 	if err != nil {
 		return errors.New("cannot configure administrator AWS credentials")
 	}
@@ -312,7 +339,16 @@ func runDeviceVerify(ctx context.Context, args []string, input io.Reader, output
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(output, "Verified CloudTrail event %s at %s. Found %d denied calls for the role session in the boot window.\n",
+	return result.report(output)
+}
+
+func (result trailResult) report(output io.Writer) error {
+	for _, warning := range result.warnings {
+		if _, err := fmt.Fprintf(output, "Warning: %s. Re-run policy check before approving.\n", warning); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintf(output, "Verified CloudTrail event %s at %s. Found %d denied calls for the role session in the boot window.\n",
 		result.event.ID, result.event.Time.UTC().Format(time.RFC3339), result.denied)
 	if err == nil && result.sameTick {
 		_, err = fmt.Fprintln(output, "CloudTrail cannot show the order of calls recorded in the same second.")
