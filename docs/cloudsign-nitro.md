@@ -121,21 +121,29 @@ security_group_ids = ["<host security group>"]
 alert_email        = "alerts@example.com"
 ```
 
-Compute
-`instance_role_pcr3` from the ARN Terraform will create. The example
-creates a pathless role with the name you set in `name`. Build that ARN
-using your partition and account and set `ROLE_ARN` to it first.
+Compute `instance_role_pcr3` from the ARN Terraform will create. Replace
+the partition, account and role name below with your values. The role
+has no path and its name must match `name`.
 
 ```sh
+ROLE_ARN="arn:aws:iam::123456789012:role/signer"
 { dd if=/dev/zero bs=48 count=1 2>/dev/null; printf '%s' "$ROLE_ARN"; } |
   openssl dgst -sha384
 ```
 
 Copy only the 96 hex digits after the equals sign as `instance_role_pcr3`.
-Enter the approved release
-certificate measurement as the first entry in `certificate_pcr8`. The
-default pins PCR8 and PCR3. To approve each individual build, set
-`strict_measurements` to its published PCR0, PCR1 and PCR2.
+Enter the approved release certificate measurement as the first entry in
+`certificate_pcr8`. The default pins PCR8 and PCR3. To approve each
+individual build, also add this block to `terraform.tfvars` with the
+build's published measurements.
+
+```hcl
+strict_measurements = {
+  pcr0 = "<image measurement>"
+  pcr1 = "<kernel measurement>"
+  pcr2 = "<application measurement>"
+}
+```
 
 From the repository root, initialize and validate the example. Review
 the variables and resources before applying it in your account.
@@ -154,7 +162,6 @@ each policy change.
 ```sh
 terraform -chdir="$REPO/examples/terraform" apply
 KEY_ARN="$(terraform -chdir="$REPO/examples/terraform" output -raw key_arn)"
-ROLE_ARN="$(terraform -chdir="$REPO/examples/terraform" output -raw instance_role_arn)"
 terraform -chdir="$REPO/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
 ```
 
@@ -234,10 +241,14 @@ from the primary.
 Protect the sole administrator role because deleting it can leave you
 unable to repair the policy through IAM. Recreating the instance role
 under its old name changes its principal ID, so review the in-place
-key policy update in the Terraform plan (old ID to role ARN).
-[Re-apply and check the policy](#re-apply-a-policy-change) before restarting. Disabling
-the key blocks new starts until re-enabled, and deletion after the
-30-day waiting period permanently loses access to the encrypted store.
+key policy update in the Terraform plan (old ID to role ARN). The plan
+can also restore the preflight inline policy and instance profile
+membership removed for role deletion. With one certificate, expect
+Terraform to write the PCR8 value as a one-element list.
+[Re-apply and check the policy](#re-apply-a-policy-change) before restarting.
+
+Disabling the key blocks new starts until re-enabled, and deletion after
+the 30-day waiting period permanently loses access to the encrypted store.
 
 The example leaves automatic KMS rotation off so the key administrator
 can set the schedule under your organization's rotation policy. KMS
@@ -302,8 +313,9 @@ blobs. Save the edited example as `config.edit.json`.
 
 After every edit, strip trailing newlines as shown below. Any bytes
 after the final brace cause a decoding error. Seal as the provisioner.
-A successful command writes the encrypted envelope. Retain the key ARN and sequence in the
-administrator's record. Transfer the sealed blob to the host and keep the
+The first seal writes the encrypted envelope to stdout and reports
+`Sealed sequence 1` on stderr. Keep an administrator's record of the key ARN
+and sequence. Transfer the sealed blob to the host and keep the
 plaintext on the workstation in protected storage.
 
 ```sh
@@ -362,7 +374,9 @@ BOOT_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker compose up -d launcher
 ```
 
-For Docker alone, run this from the directory with the seccomp file.
+### Start with standalone Docker
+
+Run this from the directory with the seccomp file.
 
 ```sh
 BOOT_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -380,21 +394,35 @@ docker run -d --name cloudsign-launcher \
   "$CLOUDSIGN_LAUNCHER_IMAGE"
 ```
 
+### Check readiness and logs
+
 The launcher reads the mounted blob at `/opt/cloudsign/config.blob` before
 each enclave start. With the release channels in place, look for
 `awaiting_approval` on the first successful boot and `ready` after approval
 and warm-up. A `RUNNING` entry from the Nitro CLI confirms enclave boot only.
 A test image without state reports is restarted after the first-report wait.
 
-For a release with state reporting, inspect readiness locally. With
-Compose, the second command shows the latest launcher messages.
+For a release with state reporting, inspect readiness locally.
 
 ```sh
 curl -s http://127.0.0.1:8000/readiness
+```
+
+Read the latest launcher messages with Compose.
+
+```sh
 docker compose logs --tail 100 launcher
 ```
 
+For standalone Docker, use the container name.
+
+```sh
+docker logs --tail 100 cloudsign-launcher
+```
+
 ## Verify and approve the device
+
+### Operator
 
 As soon as the paired device is pending approval, run these on the host
 in the launch shell. Copy the two times and the running enclave's
@@ -407,56 +435,68 @@ printf '%s %s\n' "$BOOT_START" "$BOOT_END"
 nitro-cli describe-enclaves
 ```
 
-On the workstation use the config's `apiAddress` as the API base URL.
-Request `GET /v2/devices/{id}` with `{id}` set to `pairing.deviceId`.
-Send `Authorization: Bearer <access-token>` with a platform access token
-for an administrator or API client permitted to read devices in your
-organization. For an API client, use its client credentials grant at
-the platform token endpoint with the platform API audience. Use that identity's credentials separately from the
-device's pairing credentials. Set `DEVICE_HASH` to the pending device's
-`publicKeyHash` from this response. The approval screen will show the
-fingerprint in a later release.
-
-Use the original `KEY_ARN` from your provisioning record, independently
-of the host, and AWS credentials with `cloudtrail:LookupEvents` in the
-key owner's account.
+On the workstation in `$SIGNER_DIR`, use the original `KEY_ARN` from
+your provisioning record and AWS credentials with
+`cloudtrail:LookupEvents` in the key owner's account.
 
 ```sh
-"$CTL" device verify --key-arn "$KEY_ARN" --public-key-hash "$DEVICE_HASH" \
-  --enclave-id "$ENCLAVE_ID" --start "$BOOT_START" --end "$BOOT_END" < policy-inputs.json
+"$CTL" device verify --key-arn "$KEY_ARN" --enclave-id "$ENCLAVE_ID" \
+  --start "$BOOT_START" --end "$BOOT_END" < policy-inputs.json
 ```
 
-Success reports the event ID, UTC timestamp and denial count. The
-second line appears when events share a timestamp and is informational.
+On success, stdout contains just the attested fingerprint, 64 lowercase
+hex characters. The command checks the role session, account, region,
+key, encryption context and enclave measurements for the selected boot.
+Repeated announcements with the same fingerprint yield one line.
+Conflicting fingerprints cause a refusal. A failed check prints no
+fingerprint. Do not approve the device on failure. If CloudTrail
+delivery is delayed, retry with the same boot window.
+
+Read stderr for warnings and the verified event. Warnings appear before
+the `Verified` line. Record the event ID and compare the denial count
+with the [expected probes](#monitor-and-troubleshoot). The line about
+ordering appears only when events share a timestamp.
 
 ```text
 Verified CloudTrail event <id> at <time>. Found <count> denied calls for the role session in the boot window.
 CloudTrail cannot show the order of calls recorded in the same second.
 ```
 
-A warning names any successful KMS call in the same role session and
-window with missing attestation or another enclave ID, or a denied
-operation outside the four probes. The match still prints. Investigate
-the activity and re-run `policy check` before approving.
+An event warning names the operation, event ID and UTC time for a
+successful KMS call in this session without the selected enclave's
+attestation or a denied operation outside the four probes. A count
+above four denied probes per successful attested call by the selected
+enclave also triggers a warning. Warnings still allow the fingerprint
+to print. Investigate the activity
+and re-run `policy check` before approval.
 
-Record the event ID. Approve and enable the device only after a successful
-verification. Verification refusals end with `Do not approve the device`.
-If CloudTrail delivery is delayed, retry with the same boot window.
+The host can forge the signer's start-up logs. Outside an enclave, the
+signer's log is the only second source and confirms only what that
+signer reported. For an enclave signer, use the fingerprint from
+`device verify`. The attested GenerateDataKey event ties it to the
+enclave and the approved measurements on your key.
 
-The match ties the platform's public key to a successful attested
-GenerateDataKey on the customer's key with the approved measurements.
-The host can forge the signer's start-up logs. A start-up fingerprint in
-a future release is a troubleshooting aid. Outside an enclave, the
-signer's log is the only second source, and a match only confirms the
-fingerprint reported by that signer.
+Send this fingerprint to the admin who will approve the device, over a
+channel you both trust.
+
+### Admin
+
+Approve and enable the device only if the fingerprint the platform holds
+for the pending device exactly matches the one the operator sent.
 
 ## Re-issue the config
 
 After approval, clear `pairing.clientSecret` in `config.edit.json` to
-`""` and remove the saved pairing key and decoded copy. Set
-`PREVIOUS_SEQUENCE` and the input `sequence` to the last successfully
-issued number. If they differ, reconcile both against your issuance
-record before retrying. Use one issuer at a time. Reusing a previous
+`""`. Remove the saved pairing key and decoded copy once, on the
+workstation in `$SIGNER_DIR`.
+
+```sh
+rm pairing.key pairing.json
+```
+
+For each re-issue, set `PREVIOUS_SEQUENCE` and the input `sequence` to the
+last successfully issued number. If they differ, reconcile both against
+your issuance record before retrying. Use one issuer at a time. Reusing a previous
 number can produce two different blobs with the same sequence, both
 accepted by the store.
 
@@ -474,7 +514,9 @@ time. For a re-issue before approval, omit `--paired` and retain the
 pairing secret until approval.
 
 Transfer the sealed replacement to the host. Recreate the container
-so its bind mount follows the new file. For Compose, run the following.
+so its bind mount follows the new file. For both launch methods,
+[export the launch variables](#prepare-the-host-and-start-the-launcher)
+again before stopping the container. For Compose, run the following.
 
 ```sh
 docker compose stop launcher
@@ -482,25 +524,16 @@ install -o root -g 65532 -m 0440 /path/to/resealed-output ./config.blob
 docker compose up -d --force-recreate launcher
 ```
 
-For standalone Docker, use the same exported settings as at launch.
+For standalone Docker, stop and remove the old container first.
 
 ```sh
 docker stop cloudsign-launcher
 docker rm cloudsign-launcher
 install -o root -g 65532 -m 0440 /path/to/resealed-output ./config.blob
-docker run -d --name cloudsign-launcher \
-  --network bridge --restart unless-stopped --stop-timeout 60 \
-  --publish 127.0.0.1:8000:8000 \
-  --user 65532:65532 --group-add "$CLOUDSIGN_NE_GID" \
-  --cap-drop ALL --read-only --security-opt no-new-privileges:true \
-  --tmpfs /var/log/nitro_enclaves:rw,noexec,nosuid,nodev,size=4m,mode=0700,uid=65532,gid=65532 \
-  --device /dev/nitro_enclaves --device /dev/vsock \
-  --security-opt "seccomp=$PWD/seccomp-vsock.json" \
-  --mount type=bind,source=/run/nitro_enclaves,target=/run/nitro_enclaves \
-  --mount "type=bind,source=$PWD/config.blob,target=/opt/cloudsign/config.blob,readonly" \
-  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
-  "$CLOUDSIGN_LAUNCHER_IMAGE"
 ```
+
+Repeat the [standalone Docker launch](#start-with-standalone-docker)
+from the directory containing the replacement blob.
 
 Confirm the same device returns to `ready`. The store refuses a different
 KMS key ARN or a lower sequence. Retire the old database when changing
@@ -571,10 +604,13 @@ valid signature, remove the old PCR8 from `certificate_pcr8` and
 
 ## Monitor and troubleshoot
 
-Expect four denied KMS probes per successful attested call, usually
-about twelve per boot. Each set has Decrypt, GenerateDataKey, Encrypt,
-and ReEncrypt. Correlate denials with the instance-role session and
-boot time window. A denied record can omit the key and request fields.
+Expect four denied KMS probes per successful attested call by the
+selected enclave. Each set has Decrypt, GenerateDataKey, Encrypt and
+ReEncrypt. A typical boot has three successful attested calls and twelve
+denials. In that case, thirteen denials trigger a warning. The count
+alone cannot distinguish a probe from another denied call with the
+same operation name. Correlate denials with the instance-role session
+and boot time window. A denied record can omit the key and request fields.
 Keep denials visible and investigate activity outside the expected window,
 counts or role. An alarm filtered by key ARN alone misses some denials.
 CloudTrail events in the same second do not establish their order.
@@ -597,6 +633,11 @@ and logs to narrow the issue.
 | `tsm_failed`, `internal` | Check sizing and database availability, retain the reason and logs, and contact support. |
 
 ## Understand the boundaries
+
+Until you approve the device, anyone with the
+[pairing secret](#seal-the-config) can pair another signer as that device.
+Anyone who can change the
+[key policy](#review-the-key-policy) can extract the protected data.
 
 The enclave keeps the config secrets, device private key, master passwords
 and signing shares from the host. It signs requests received from the

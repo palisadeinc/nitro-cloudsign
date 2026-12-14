@@ -19,7 +19,7 @@ func dispatch(ctx context.Context, args []string, input io.Reader, output, statu
 	case len(args) >= 2 && args[0] == "policy" && args[1] == "check":
 		return policyCheckCommand(ctx, args[2:], input, output)
 	case len(args) >= 2 && args[0] == "device" && args[1] == "verify":
-		return deviceVerifyCommand(ctx, args[2:], input, output)
+		return deviceVerifyCommand(ctx, args[2:], input, output, status)
 	case len(args) > 0 && args[0] == "preflight":
 		return hostPreflight(ctx, args[1:], output)
 	default:
