@@ -179,3 +179,10 @@ func TestSealDiagnostics(t *testing.T) {
 	err = sealCommand(t.Context(), []string{"seal"}, bytes.NewReader(multi), &out, &status, factory)
 	require.ErrorContains(t, err, "single-Region")
 }
+
+func TestVersion(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, dispatch(t.Context(), []string{"version"}, nil, &out, io.Discard, nil))
+	require.Equal(t, "cloudsignctl dev unknown\n", out.String())
+	require.Error(t, dispatch(t.Context(), []string{"version", "extra"}, nil, &out, io.Discard, nil))
+}

@@ -47,3 +47,24 @@ fuzz target for a short interval and builds without cgo for Linux and macOS on
 amd64 and arm64. Legacy release artifacts keep the servitor's existing names.
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+
+### Reproduce a release
+
+The [download instructions](docs/cloudsign-nitro.md#download-and-verify-cloudsignctl)
+set `TAG`, `COMMIT` and `FILES`. For an independent comparison, start with
+a clean source tree at that exact commit, Python 3.9+ and the Go version
+in its `go.mod`. From the root, build into a new directory and compare the
+manifest and each downloaded payload byte for byte.
+
+```sh
+(
+  set -eu
+  python3 .github/scripts/build-release.py "$TAG" "$COMMIT" rebuilt
+  cmp rebuilt/SHA256SUMS "$FILES/SHA256SUMS"
+  for file in "$FILES"/cloudsignctl-"$TAG"-*; do
+    cmp "rebuilt/${file##*/}" "$file"
+  done
+)
+```
+
+Success is silent after the build messages. Stop on any difference.

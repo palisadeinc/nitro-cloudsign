@@ -42,49 +42,119 @@ database, management interfaces and health port private.
 | KMS over HTTPS | 443 | `kms.<region>.amazonaws.com` in the key's region |
 | EC2 over HTTPS | 443 | `ec2.<region>.amazonaws.com` in the host's region for preflight |
 
-**Start with a fresh `git clone` of this repository for each signer.**
-Run every Terraform command for that signer, including later re-applies,
-from its own clone. Changing `name` in an existing deployment replaces
+## Download and verify cloudsignctl
+
+**Unpack a fresh bundle in a new directory for each signer.** Run every
+Terraform command for that signer, including later re-applies, from its
+own unpacked directory. Changing `name` in an existing deployment replaces
 the role and updates the existing key policy and host for the new role.
 A successful policy check against the new settings cannot show that
 they have taken over the first signer's key and host.
 
-By default, the clone holds the only Terraform state for this signer.
+By default, this directory holds the only Terraform state for this signer.
 Back up `examples/terraform/terraform.tfstate` and `terraform.tfvars`
 securely, or configure a remote backend with a separate state path
 (the backend's `key` setting) for each signer and back up the settings.
-Never delete the clone or run `git clean` in it. Git ignores both files,
-so `git clean -fdx` removes them without asking.
-Do not copy a checkout or its `examples/terraform` directory to
-start another signer. A copy carries the state with it. Do not use Terraform
-workspaces here because every workspace reads the same `terraform.tfvars`.
+Never delete or overwrite the directory. Never copy a directory holding
+state, including `examples/terraform`, to start another signer. A copy
+carries the state with it. Do not use Terraform workspaces here because
+every workspace reads the same `terraform.tfvars`.
 
-From the root of this signer's clone on your workstation, build the local
-command and a host copy. Substitute `arm64` for `amd64` for a Graviton host.
-Keep this shell open for the workstation steps. Choose a fresh directory
-outside the clone for each signer's config. Replace `signer` in the path
-below with its unique name.
+On your workstation, use Bash, an authenticated GitHub CLI with
+`gh attestation verify`, `shasum` and `tar`. Choose an approved v2
+[pre-release](https://github.com/palisadeinc/nitro-cloudsign/releases).
+Set `TAG` and `COMMIT` to its exact tag and full 40-character source
+commit from your approved release record. The CLI release and the
+signed enclave image have separate verification steps.
+
+Replace `signer` with a unique name. Set `HOST_ARCH=arm64` for a
+Graviton host or `amd64` for x86-64. Keep this shell open. The config
+directory stays outside the unpacked files.
 
 ```sh
-CGO_ENABLED=0 go build -o cloudsignctl ./cmd/cloudsignctl
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o cloudsignctl-linux ./cmd/cloudsignctl
-REPO="$PWD"
-CTL="$REPO/cloudsignctl"
 umask 077
-SIGNER_DIR="$HOME/cloudsign/signer"
-mkdir -p "$SIGNER_DIR"
+TAG='<approved v2 tag>'
+COMMIT='<approved commit>'
+HOST_ARCH=amd64
+SIGNER_HOME="$HOME/cloudsign/signer"
+FILES="$SIGNER_HOME/files"
+SIGNER_DIR="$SIGNER_HOME/config"
+CTL="$FILES/cloudsignctl"
+
+(
+  set -euo pipefail
+  project=palisadeinc/nitro-cloudsign
+  case "$(uname -s)" in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    *) echo "Unsupported operating system" >&2; exit 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) echo "Unsupported architecture" >&2; exit 1 ;;
+  esac
+  workstation="cloudsignctl-$TAG-$os-$arch"
+  host="cloudsignctl-$TAG-linux-$HOST_ARCH"
+  bundle="cloudsignctl-$TAG-files.tar"
+
+  mkdir -p "$HOME/cloudsign"
+  mkdir "$SIGNER_HOME"
+  mkdir "$FILES" "$SIGNER_DIR"
+  cd "$FILES"
+  gh release download "$TAG" --repo "$project" \
+    -p SHA256SUMS -p "$workstation" -p "$host" -p "$bundle"
+
+  for file in SHA256SUMS "$workstation" "$host" "$bundle"; do
+    gh attestation verify "$file" --repo "$project" \
+      --signer-workflow "$project/.github/workflows/release.yml" \
+      --source-ref "refs/tags/$TAG" --source-digest "$COMMIT" \
+      --deny-self-hosted-runners
+    if [ "$file" != SHA256SUMS ]; then
+      line=$(shasum -a 256 "$file")
+      grep -Fxq "$line" SHA256SUMS || { echo "$file checksum failed" >&2; exit 1; }
+      echo "$file OK"
+    fi
+  done
+
+  tar -xf "$bundle"
+  printf 'cloudsignctl %s %s\n' "$TAG" "$COMMIT" | cmp - VERSION
+  install -m 700 "$workstation" "$CTL"
+  install -m 700 "$host" cloudsignctl-linux
+  "$CTL" version | cmp - VERSION
+  echo "Verified $(cat VERSION)"
+)
 ```
+
+Expect a successful attestation verification for each file, an `OK` for
+each payload and a final `Verified cloudsignctl` line with the exact tag
+and commit. If both machines use the same binary, it is checked twice.
+**Stop on any error or missing success line.** A missing attestation,
+wrong source, checksum failure or difference reported by `cmp` means
+you must not use the files. Investigate before retrying in a fresh
+directory. Never replace an existing signer's state.
+
+The attestations bind each digest to the repository, hosted release
+workflow, tag and commit. The attested checksum list ties the filenames
+and bytes together. Neither establishes that the source is safe.
+Terraform reads `internal/keypolicy/policy.json.tftpl` from the bundle.
+The release embeds that same file in both binaries for `policy render`
+and `policy check`. Keep the directory layout intact and use only its
+`$CTL`. The comparison with `VERSION` rejects a different release even
+if its policy template happens to be identical. You can also
+[rebuild from source and compare the bytes](../README.md#reproduce-a-release).
 
 Use the provisioner's credentials for `seal`, the key administrator's
 for `policy check` and an identity with `cloudtrail:LookupEvents` for
 `device verify`. Rendering a policy works offline. These workstation
 commands disable instance metadata credentials. Giving the host
-`kms:Encrypt` would let it forge an accepted config. Transfer only
-`cloudsignctl-linux` to the host for `preflight`.
+`kms:Encrypt` would let it forge an accepted config. Transfer `$FILES/cloudsignctl-linux`
+to the host for `preflight` over a trusted channel, preserving execute permission.
+Keep Terraform state and config secrets off the host.
 
 ## Create the key, role and instance
 
-Use [the reference Terraform](../examples/terraform) in this signer's clone.
+Use the reference Terraform in `$FILES/examples/terraform`.
 Provide a private subnet, security groups, an architecture-matching AMI,
 an alert email address, and a unique name. Enable CloudTrail read and
 write management events in the key's region and include KMS events.
@@ -110,13 +180,13 @@ channel's role permissions.
 
 Save your settings in `examples/terraform/terraform.tfvars`. Replace
 the sample identifiers, email address and measurement placeholders
-using [variables.tf](../examples/terraform/variables.tf).
+using the bundled `examples/terraform/variables.tf`.
 
 ```hcl
 region             = "eu-west-2"
 name               = "signer"
-administrator_arn  = "arn:aws:iam::123456789012:role/administrator"
-provisioner_arn    = "arn:aws:iam::123456789012:role/provisioner"
+administrator_arn  = "arn:aws:iam::<account>:role/administrator"
+provisioner_arn    = "arn:aws:iam::<account>:role/provisioner"
 instance_role_pcr3 = "<role measurement>"
 certificate_pcr8   = ["<approved certificate measurement>"]
 ami_id             = "<host AMI>"
@@ -130,7 +200,7 @@ the partition, account and role name below with your values. The role
 has no path and its name must match `name`.
 
 ```sh
-ROLE_ARN="arn:aws:iam::123456789012:role/signer"
+ROLE_ARN="arn:aws:iam::<account>:role/signer"
 { dd if=/dev/zero bs=48 count=1 2>/dev/null; printf '%s' "$ROLE_ARN"; } |
   openssl dgst -sha384
 ```
@@ -153,8 +223,8 @@ Initialize and validate the example. Review the variables and resources
 before applying it in your account.
 
 ```sh
-terraform -chdir="$REPO/examples/terraform" init
-terraform -chdir="$REPO/examples/terraform" validate
+terraform -chdir="$FILES/examples/terraform" init
+terraform -chdir="$FILES/examples/terraform" validate
 ```
 
 Apply with the key administrator role. Review the plan before confirming.
@@ -164,9 +234,9 @@ and instance ID with the signer. Export the policy inputs again after
 each policy change.
 
 ```sh
-terraform -chdir="$REPO/examples/terraform" apply
-KEY_ARN="$(terraform -chdir="$REPO/examples/terraform" output -raw key_arn)"
-terraform -chdir="$REPO/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
+terraform -chdir="$FILES/examples/terraform" apply
+KEY_ARN="$(terraform -chdir="$FILES/examples/terraform" output -raw key_arn)"
+terraform -chdir="$FILES/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
 ```
 
 On the workstation, use the key administrator role for the live check.
@@ -192,15 +262,16 @@ Key policy matches, no grants found, and no KMS allows found in the instance rol
 ### Re-apply a policy change
 
 On the workstation, use the key administrator role. If you reopened
-your shell, restore `REPO` to the absolute path of this signer's original
-clone, `CTL` to `$REPO/cloudsignctl` and `SIGNER_DIR` to its config directory.
+your shell, restore `FILES` to this signer's original unpacked directory,
+`CTL` to `$FILES/cloudsignctl` and `SIGNER_DIR` to its config directory.
 Set `KEY_ARN` from your original provisioning record. Review the plan
 before confirming. A measurement change should update the existing key
 in place. Stop if the plan replaces the key or changes another signer.
 
 ```sh
-terraform -chdir="$REPO/examples/terraform" apply &&
-  terraform -chdir="$REPO/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json" &&
+"$CTL" version | cmp - "$FILES/VERSION" &&
+  terraform -chdir="$FILES/examples/terraform" apply &&
+  terraform -chdir="$FILES/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json" &&
   "$CTL" policy check "$KEY_ARN" < "$SIGNER_DIR/policy-inputs.json"
 ```
 
@@ -298,7 +369,7 @@ blobs. Save the edited example as `config.edit.json`.
 ```json
 {
   "version": 1,
-  "keyArn": "arn:aws:kms:eu-west-2:123456789012:key/12345678-1234-1234-1234-123456789012",
+  "keyArn": "arn:aws:kms:eu-west-2:<account>:key/<key-id>",
   "pairing": {
     "deviceId": "your-device-id",
     "clientId": "your-client-id",
@@ -346,9 +417,9 @@ Resolve any reported fault before starting.
 ```
 
 For a release with the config and health channels, use the
-[signer Compose file](../examples/compose.yaml) or the equivalent Docker
-command below. Place the Compose file and
-[`seccomp-vsock.json`](../launcher/seccomp-vsock.json) together. Both launch
+bundled `$FILES/examples/compose.yaml` or the equivalent Docker command
+below. Transfer that file, `$FILES/launcher/seccomp-vsock.json` and
+`$FILES/launcher/seccomp-LICENSE` to the same directory on the host. Both launch
 methods give the container access to the Nitro and vsock devices and
 sockets, allow AF_VSOCK through seccomp, and allow at least 60 seconds
 for a stop. They expose health only on the host loopback interface.
