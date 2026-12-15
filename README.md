@@ -53,8 +53,8 @@ After [verifying a download](docs/cloudsign-nitro.md#download-and-verify-cloudsi
 you can independently compare the binary and bundle bytes. Use Python
 3.9+ and the Go toolchain specified in the release's `go.mod`. From a
 fresh shell, set `FILES` to your verified directory and read the tag
-and commit from its verified `VERSION` file. Choose a new path for the
-source tree.
+and commit from its verified `VERSION` file. Run the block from an
+empty directory.
 
 ```sh
 (

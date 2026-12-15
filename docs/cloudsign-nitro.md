@@ -61,15 +61,17 @@ state, including `examples/terraform`, to start another signer. A copy
 carries the state with it. Do not use Terraform workspaces here because
 every workspace reads the same `terraform.tfvars`.
 
-On your workstation, use Bash, GitHub CLI 2.103.3 or later, `tar` and
-either `sha256sum` or `shasum`. Older GitHub CLI versions may lack
-`--source-digest`. Authenticate to GitHub before starting.
+On your workstation, use Bash or zsh, GitHub CLI 2.103.3 or later, `tar`
+and either `sha256sum` or `shasum`. Older GitHub CLI versions may lack
+`--source-digest`. Check your system clock and authenticate to GitHub
+before starting.
 
-**Get the approved v2 tag and full 40-character commit from Palisade
-through a channel separate from the GitHub release page.** Do not take
-either value from the release notes. Stop if you cannot obtain them
-independently. The CLI release and the signed enclave image have separate
-verification steps.
+**Get the approved v2 tag, full 40-character commit and numeric workflow
+run ID from Palisade through a channel separate from the GitHub release
+page.** Palisade must check that the run for that tag and commit received
+approval for `cloudsignctl-release` before sending these values. Stop if
+you cannot obtain all three independently of the release notes. The CLI
+release and the signed enclave image have separate verification steps.
 
 ### Set the signer paths
 
@@ -94,6 +96,7 @@ into the new signer directory.
 ```sh
 TAG='<approved v2 tag>'
 COMMIT='<approved commit>'
+RUN_ID='<approved run ID>'
 HOST_ARCH=amd64
 
 (
@@ -108,8 +111,9 @@ HOST_ARCH=amd64
     amd64|arm64) ;;
     *) echo "Set HOST_ARCH to amd64 or arm64" >&2; exit 1 ;;
   esac
-  if [[ ! $TAG =~ ^v2\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ || ! $COMMIT =~ ^[0-9a-f]{40}$ ]]; then
-    echo "Set the approved v2 tag and full commit" >&2
+  if [[ ! $TAG =~ ^v2\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ||
+        ! $COMMIT =~ ^[0-9a-f]{40}$ || ! $RUN_ID =~ ^[0-9]+$ ]]; then
+    echo "Set the approved v2 tag, full commit and numeric run ID" >&2
     exit 1
   fi
   gh auth status --hostname github.com
@@ -127,8 +131,8 @@ HOST_ARCH=amd64
   host="cloudsignctl-$TAG-linux-$HOST_ARCH"
   bundle="cloudsignctl-$TAG-files.tar"
 
-  status=$(gh api "repos/$project/compare/$COMMIT...main" --jq .status)
-  case "$status" in
+  compare_status=$(gh api "repos/$project/compare/$COMMIT...main" --jq .status)
+  case "$compare_status" in
     ahead|identical) ;;
     *) echo "Commit is outside main" >&2; exit 1 ;;
   esac
@@ -141,25 +145,24 @@ HOST_ARCH=amd64
   gh release download "$TAG" --repo "$project" \
     -p SHA256SUMS -p "$workstation" -p "$host" -p "$bundle"
 
-  run_id=
+  run_pattern="^https://github[.]com/$project/actions/runs/$RUN_ID(/attempts/[0-9]+)?$"
+  newest=0
   for file in SHA256SUMS "$workstation" "$host" "$bundle"; do
-    uris=$(gh attestation verify "$file" --repo "$project" \
+    records=$(gh attestation verify "$file" --repo "$project" \
       --signer-workflow "$project/.github/workflows/release.yml" \
       --source-ref "refs/tags/$TAG" --source-digest "$COMMIT" \
       --deny-self-hosted-runners --format json \
-      --jq '.[].verificationResult.signature.certificate.runInvocationURI')
-    while IFS= read -r uri; do
-      if [[ ! $uri =~ ^https://github\.com/$project/actions/runs/([0-9]+)(/attempts/[0-9]+)?$ ]]; then
-        echo "Missing or invalid run for $file" >&2
+      --jq '.[].verificationResult |
+        [.signature.certificate.runInvocationURI,
+         ([.verifiedTimestamps[].timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601] | max)] |
+        @tsv')
+    while IFS=$'\t' read -r uri timestamp; do
+      if [[ ! $uri =~ $run_pattern || ! $timestamp =~ ^[0-9]+$ ]]; then
+        echo "Expected run $RUN_ID and a verified timestamp for $file" >&2
         exit 1
       fi
-      id=${BASH_REMATCH[1]}
-      if [[ -n $run_id && $id != "$run_id" ]]; then
-        echo "Attestations span multiple runs" >&2
-        exit 1
-      fi
-      run_id=$id
-    done <<< "$uris"
+      if (( timestamp > newest )); then newest=$timestamp; fi
+    done <<< "$records"
 
     if [[ $file != SHA256SUMS ]]; then
       if command -v sha256sum >/dev/null; then
@@ -172,19 +175,38 @@ HOST_ARCH=amd64
     fi
   done
 
-  approved=$(gh api "repos/$project/actions/runs/$run_id/approvals" \
-    --jq 'any(.[]; .state == "approved" and any(.environments[]; .name == "cloudsignctl-release"))')
-  [[ $approved == true ]] || { echo "Missing release approval" >&2; exit 1; }
+  if out=$(gh api --include "repos/$project/actions/runs/$RUN_ID/approvals" \
+      --jq 'any(.[]; .state == "approved" and any(.environments[]; .name == "cloudsignctl-release"))' \
+      2>"$stage/api-error"); then
+    if [[ ${out##*$'\n'} != true ]]; then
+      echo "Missing release approval. Stop and report this to Palisade." >&2
+      exit 1
+    fi
+  else
+    http_line=${out%%$'\n'*}
+    if [[ ! $http_line =~ ^HTTP/[0-9.]+[[:space:]]404([[:space:]]|$) ]]; then
+      cat "$stage/api-error" >&2
+      echo "Could not check release approval. Stop." >&2
+      exit 1
+    fi
+    now=$(date +%s)
+    if (( now - newest <= 90 * 86400 )); then
+      echo "Run $RUN_ID is unavailable and its files are at most 90 days old. Stop and report this to Palisade." >&2
+      exit 1
+    fi
+    echo "Run $RUN_ID is no longer available on GitHub. Relying on Palisade's confirmation of its approval." >&2
+  fi
 
   tar -xf "$bundle"
   printf 'cloudsignctl %s %s\n' "$TAG" "$COMMIT" | cmp - VERSION
   install -m 700 "$workstation" cloudsignctl
   install -m 700 "$host" cloudsignctl-linux
   ./cloudsignctl version | cmp - VERSION
-  echo "Verified $(cat VERSION)"
   cd "$HOME/cloudsign"
   mkdir "$SIGNER_HOME"
   mv "$stage/files" "$stage/config" "$SIGNER_HOME/"
+  version=$(cat "$FILES/VERSION")
+  echo "Verified $version"
 )
 ```
 
@@ -196,26 +218,44 @@ this line with your exact values.
 Verified cloudsignctl <tag> <commit>
 ```
 
-A missing attestation can look like this.
+**Stop on any error or missing pass line.** Report either of these
+messages to Palisade immediately. Do not retry the installation.
+
+```text
+Missing release approval. Stop and report this to Palisade.
+Run <run ID> is unavailable and its files are at most 90 days old. Stop and report this to Palisade.
+```
+
+GitHub can remove runs after 90 days, measured from run creation.
+Approval can take time, so the files can be younger than the run.
+If the approval query returns HTTP 404, installation can continue only
+when the newest verified timestamp across all downloads is more than
+90 days old. These timestamps come from a transparency log or timestamp
+authority. In that case expect this warning before the pass line.
+
+```text
+Run <run ID> is no longer available on GitHub. Relying on Palisade's confirmation of its approval.
+```
+
+A 404 cannot tell you why the run disappeared. Other approval query errors
+stop installation. A missing attestation always stops it, even for an old
+release. It can look like this.
 
 ```text
 Error: HTTP 404: Not Found (https://api.github.com/repos/palisadeinc/nitro-cloudsign/attestations/sha256:…)
 ```
 
-**Stop on any error or missing pass line.** Confirm the block exits
-successfully, including the final move. Fix any verification error before
-retrying. Never overwrite an existing signer directory, including one
-used for config by an earlier installation.
+Never overwrite an existing signer directory, including one used for
+config by an earlier installation.
 
 The attestations bind the files to the repository, hosted workflow, tag
-and commit. The attested checksums bind filenames to bytes. Neither
-check proves main ancestry or reviewer approval. The comparison checks
-the current history of `main`, which is only as trustworthy as its
-protection. The certificate URLs must all identify one workflow run,
-allowing multiple attempts. Its approval history shows someone approved
-`cloudsignctl-release`. It cannot establish that the approver was
-independent of the tagger or which attempt was approved. A deleted run
-fails verification. These checks cannot establish that the source is safe.
+and commit. Every certificate URL must identify the run Palisade supplied,
+allowing multiple attempts. The attested checksums bind filenames to bytes.
+The comparison checks the current history of `main`, which is only as
+trustworthy as its protection. When available, the run history must show
+approval for `cloudsignctl-release`. It cannot establish that the approver
+was independent of the tagger or which attempt was approved. These checks
+cannot establish that the source is safe.
 
 Terraform reads `internal/keypolicy/policy.json.tftpl` from the bundle.
 The release embeds that same file in both binaries for `policy render`
@@ -357,10 +397,10 @@ in place. Stop if the plan replaces the key or changes another signer.
 ```
 
 If `cmp` reports a difference, the command and bundle disagree on the
-release tag or commit. Stop and restore the original verified pair before
-applying changes. Mixing files from different releases is refused. A
-procedure for moving an existing signer to a later CLI release will
-follow. Keep its state and settings in place until then.
+release tag or commit. Stop and do not apply. Mixing files from
+different releases is refused. A procedure for moving an existing
+signer to a later CLI release will follow. Keep its state and settings
+in place until then.
 
 Continue only after the check succeeds.
 

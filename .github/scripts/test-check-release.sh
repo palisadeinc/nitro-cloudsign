@@ -10,9 +10,16 @@ export candidate="$GITHUB_SHA" main_tip="$GITHUB_SHA"
 # Stub the remote refs, retaining the real Git ancestry check.
 git() {
   case "$1" in
-    fetch) return 0 ;;
-    rev-parse) echo "$candidate" ;;
-    merge-base) command git merge-base --is-ancestor "$3" "$main_tip" ;;
+    fetch)
+      [[ $# == 5 && $2 == --no-tags && $3 == origin &&
+         $4 == +refs/heads/main:refs/remotes/origin/main &&
+         $5 == "+$GITHUB_REF:refs/release/candidate" ]] ;;
+    rev-parse)
+      [[ $# == 2 && $2 == 'refs/release/candidate^{commit}' ]] && echo "$candidate" ;;
+    merge-base)
+      [[ $# == 4 && $2 == --is-ancestor && $3 == "$GITHUB_SHA" &&
+         $4 == refs/remotes/origin/main ]] &&
+        command git merge-base --is-ancestor "$3" "$main_tip" ;;
     *) return 1 ;;
   esac
 }
