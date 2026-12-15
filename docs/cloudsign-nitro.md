@@ -141,6 +141,7 @@ HOST_ARCH=amd64
   mkdir -p "$HOME/cloudsign"
   stage=$(mktemp -d "$HOME/cloudsign/.download.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
+  trap 'exit 130' INT TERM HUP
   mkdir "$stage/files" "$stage/config"
   cd "$stage/files"
   gh release download "$TAG" --repo "$project" \
@@ -231,6 +232,8 @@ In that case expect this warning before the pass line.
 Run <run ID> is no longer available on GitHub. Relying on Palisade's confirmation of its approval.
 ```
 
+### If the install block stops
+
 **Stop on any error or missing pass line.** Compare `TAG`, `COMMIT` and
 `RUN_ID` character by character with the values Palisade supplied. If any
 differ, correct them and run the install block again.
@@ -244,8 +247,9 @@ directory. Never delete or overwrite one, even after a failed move.
 unless it is one of the routine problems below.** Report it even if a
 later attempt succeeds. If you are unsure, report it.
 
-For these routine problems, fix the cause and rerun the block for a new
-signer. Report the problem if it repeats with matching values.
+For these routine problems, fix the cause. If you are installing a new
+signer, run the block again. Report the problem if it repeats with
+matching values.
 
 - A tag, commit or run ID format error, an incorrect `HOST_ARCH` or an
   unsupported operating system or architecture.
@@ -256,9 +260,14 @@ signer. Report the problem if it repeats with matching values.
 - `Could not check release approval. Stop.` or a connection error such as
   `error creating Sigstore verifier: no valid Sigstore verifiers could be initialized`.
 
-Report `Commit is outside main`, an unexpected run or missing timestamp,
-`<file> checksum failed`, any `cmp` difference and either approval failure
-below.
+Report any of the following to Palisade.
+
+- `Commit is outside main`
+- `Expected run <run ID> and a verified timestamp for <file>`
+- `<file> checksum failed`
+- Any line printed by `cmp`, such as `stdin VERSION differ: …` or
+  `cmp: EOF on …`
+- Either approval failure shown below
 
 ```text
 Missing release approval. Stop and report this to Palisade.
