@@ -42,14 +42,14 @@ func TestRun(t *testing.T) {
 		require.Equal(t, "eu-west-2", region)
 		return k, nil
 	}
-	require.NoError(t, run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), &out, factory))
+	require.NoError(t, run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), &out, io.Discard, factory))
 	got, err := configblob.Open(t.Context(), out.Bytes(), k)
 	require.NoError(t, err)
 	require.Equal(t, "https://api.example.com", got.APIAddress)
 	for _, in := range [][]byte{[]byte("{}"), append(inputConfig(t), 'x'), bytes.Repeat([]byte{' '}, configblob.MaxConfigSize+1)} {
 		out.Reset()
 		called := false
-		err = run(t.Context(), []string{"seal"}, bytes.NewReader(in), &out, func(context.Context, string) (configblob.KeyWrapper, error) { called = true; return k, nil })
+		err = run(t.Context(), []string{"seal"}, bytes.NewReader(in), &out, io.Discard, func(context.Context, string) (configblob.KeyWrapper, error) { called = true; return k, nil })
 		require.Error(t, err)
 		require.False(t, called)
 		require.Empty(t, out.Bytes())
@@ -70,11 +70,11 @@ func TestRun(t *testing.T) {
 			var err error
 			switch name {
 			case "read":
-				err = run(t.Context(), []string{"seal"}, failingIO{sentinel}, &out, makeWrapper)
+				err = run(t.Context(), []string{"seal"}, failingIO{sentinel}, &out, io.Discard, makeWrapper)
 			case "write":
-				err = run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), failingIO{sentinel}, makeWrapper)
+				err = run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), failingIO{sentinel}, io.Discard, makeWrapper)
 			default:
-				err = run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), &out, makeWrapper)
+				err = run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), &out, io.Discard, makeWrapper)
 			}
 			require.ErrorIs(t, err, sentinel)
 			require.NotContains(t, err.Error(), "password")
@@ -88,7 +88,7 @@ func (f failingIO) Read([]byte) (int, error)  { return 0, f.err }
 func (f failingIO) Write([]byte) (int, error) { return 0, f.err }
 
 func TestRunShortWrite(t *testing.T) {
-	err := run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), shortWriter{}, func(context.Context, string) (configblob.KeyWrapper, error) { return &wrappingKey{}, nil })
+	err := run(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), shortWriter{}, io.Discard, func(context.Context, string) (configblob.KeyWrapper, error) { return &wrappingKey{}, nil })
 	require.ErrorIs(t, err, io.ErrShortWrite)
 }
 
@@ -102,11 +102,11 @@ func TestRunInputSizeBoundary(t *testing.T) {
 	var out bytes.Buffer
 	calls := 0
 	factory := func(context.Context, string) (configblob.KeyWrapper, error) { calls++; return &wrappingKey{}, nil }
-	require.NoError(t, run(t.Context(), []string{"seal"}, bytes.NewReader(p), &out, factory))
+	require.NoError(t, run(t.Context(), []string{"seal"}, bytes.NewReader(p), &out, io.Discard, factory))
 	require.Equal(t, 1, calls)
 	out.Reset()
 	calls = 0
-	err := run(t.Context(), []string{"seal"}, bytes.NewReader(append([]byte{' '}, p...)), &out, factory)
+	err := run(t.Context(), []string{"seal"}, bytes.NewReader(append([]byte{' '}, p...)), &out, io.Discard, factory)
 	require.ErrorContains(t, err, "size")
 	require.Zero(t, calls)
 	require.Empty(t, out.Bytes())
@@ -117,7 +117,7 @@ func TestRunRejectsOtherCommandsBeforeReadingInput(t *testing.T) {
 		t.Run(fmt.Sprint(args), func(t *testing.T) {
 			var out bytes.Buffer
 			called := false
-			err := run(t.Context(), args, failingIO{errors.New("input must not be read")}, &out, func(context.Context, string) (configblob.KeyWrapper, error) {
+			err := run(t.Context(), args, failingIO{errors.New("input must not be read")}, &out, io.Discard, func(context.Context, string) (configblob.KeyWrapper, error) {
 				called = true
 				return &wrappingKey{}, nil
 			})
@@ -126,4 +126,56 @@ func TestRunRejectsOtherCommandsBeforeReadingInput(t *testing.T) {
 			require.Empty(t, out.Bytes())
 		})
 	}
+}
+
+func TestSealReissue(t *testing.T) {
+	for _, args := range [][]string{
+		{"seal", "--previous-sequence", "1"},
+		{"seal", "--previous-sequence", "1", "--paired"},
+	} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			key := &wrappingKey{}
+			var sealed bytes.Buffer
+			factory := func(context.Context, string) (configblob.KeyWrapper, error) { return key, nil }
+			var status bytes.Buffer
+			require.NoError(t, run(t.Context(), args, bytes.NewReader(inputConfig(t)), &sealed, &status, factory))
+			require.Equal(t, "Sealed sequence 2. Set sequence in your retained config to this value.\n", status.String())
+			config, err := configblob.Open(t.Context(), sealed.Bytes(), key)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, config.Sequence)
+			if len(args) == 4 {
+				require.Empty(t, config.Pairing.ClientSecret)
+			} else {
+				require.Equal(t, "secret", config.Pairing.ClientSecret)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"seal", "--paired"}, {"seal", "--previous-sequence", "0"},
+		{"seal", "--previous-sequence", "18446744073709551615"},
+	} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			var sealed bytes.Buffer
+			factory := func(context.Context, string) (configblob.KeyWrapper, error) {
+				t.Fatal("invalid reissue initialized KMS")
+				return nil, nil
+			}
+			require.Error(t, run(t.Context(), args, bytes.NewReader(inputConfig(t)), &sealed, io.Discard, factory))
+			require.Empty(t, sealed.Bytes())
+		})
+	}
+}
+
+func TestSealDiagnostics(t *testing.T) {
+	var out, status bytes.Buffer
+	factory := func(context.Context, string) (configblob.KeyWrapper, error) {
+		return &wrappingKey{err: errors.New("SDK error with private details")}, nil
+	}
+	err := sealCommand(t.Context(), []string{"seal"}, bytes.NewReader(inputConfig(t)), &out, &status, factory)
+	require.EqualError(t, err, "failed to read, seal or write config")
+	require.Empty(t, status.String())
+	require.Empty(t, out.Bytes())
+	multi := bytes.Replace(inputConfig(t), []byte("12345678-1234-1234-1234-123456789012"), []byte("mrk-0123456789abcdef0123456789abcdef"), 1)
+	err = sealCommand(t.Context(), []string{"seal"}, bytes.NewReader(multi), &out, &status, factory)
+	require.ErrorContains(t, err, "single-Region")
 }

@@ -1,0 +1,381 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AdministerKey",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::123456789012:role/administrator"
+      },
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:PutKeyPolicy",
+        "kms:EnableKey",
+        "kms:DisableKey",
+        "kms:EnableKeyRotation",
+        "kms:DisableKeyRotation",
+        "kms:GetKeyRotationStatus",
+        "kms:ListKeyRotations",
+        "kms:RotateKeyOnDemand",
+        "kms:UpdateKeyDescription",
+        "kms:TagResource",
+        "kms:UntagResource",
+        "kms:ListResourceTags",
+        "kms:ScheduleKeyDeletion",
+        "kms:CancelKeyDeletion",
+        "kms:ListGrants",
+        "kms:RevokeGrant"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NoInstanceAdministration",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:PutKeyPolicy",
+        "kms:EnableKey",
+        "kms:DisableKey",
+        "kms:EnableKeyRotation",
+        "kms:DisableKeyRotation",
+        "kms:RotateKeyOnDemand",
+        "kms:UpdateKeyDescription",
+        "kms:TagResource",
+        "kms:UntagResource",
+        "kms:ScheduleKeyDeletion",
+        "kms:CancelKeyDeletion",
+        "kms:RevokeGrant",
+        "kms:ReplicateKey",
+        "kms:UpdatePrimaryRegion"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::123456789012:role/signer"
+        }
+      }
+    },
+    {
+      "Sid": "NoGrantsOrAlternateCryptography",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:CreateGrant",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:GenerateDataKeyPair*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OnlyProvisionerMayEncrypt",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::123456789012:role/provisioner"
+        }
+      }
+    },
+    {
+      "Sid": "EncryptOnlyForConfig",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-config-blob-key"
+        }
+      }
+    },
+    {
+      "Sid": "EncryptWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "SealConfig",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::123456789012:role/provisioner"
+      },
+      "Action": "kms:Encrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-config-blob-key"
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "OnlyInstanceMayUseAttestedOperations",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::123456789012:role/signer"
+        }
+      }
+    },
+    {
+      "Sid": "RequireApprovedCertificate",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR8": [
+            "abababababababababababababababababababababababababababababababababababababababababababababababab",
+            "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RequireInstanceRoleMeasurement",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR3": "1388338fc89b93e05ddcb26d9958c01f732f45e0d12d725568783904a78366ebaa5df218d099774ad5ef69dda63c89e0"
+        }
+      }
+    },
+    {
+      "Sid": "RequirePCR0",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR0": "010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
+        }
+      }
+    },
+    {
+      "Sid": "RequirePCR1",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR1": "020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202"
+        }
+      }
+    },
+    {
+      "Sid": "RequirePCR2",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:PCR2": "030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303"
+        }
+      }
+    },
+    {
+      "Sid": "DecryptOnlyConfigOrStore",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "kms:EncryptionContext:purpose": [
+            "cloudsign-config-blob-key",
+            "cloudsign-store-data-key"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DecryptWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "GenerateOnlyStoreOrFingerprint",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "kms:EncryptionContext:purpose": [
+            "cloudsign-store-data-key",
+            "cloudsign-device-fingerprint"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "StoreDataKeyWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-store-data-key"
+        },
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "FingerprintMustBePresent",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint"
+        },
+        "Null": {
+          "kms:EncryptionContext:public_key_hash": "true"
+        }
+      }
+    },
+    {
+      "Sid": "FingerprintMustBeNonempty",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint",
+          "kms:EncryptionContext:public_key_hash": ""
+        }
+      }
+    },
+    {
+      "Sid": "FingerprintWithNoExtraContextKeys",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint"
+        },
+        "ForAnyValue:StringNotEquals": {
+          "kms:EncryptionContextKeys": [
+            "purpose",
+            "public_key_hash"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "OpenConfigOrStore",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::123456789012:role/signer"
+      },
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": [
+            "cloudsign-config-blob-key",
+            "cloudsign-store-data-key"
+          ]
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "CreateStoreKey",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::123456789012:role/signer"
+      },
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-store-data-key"
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": "purpose"
+        }
+      }
+    },
+    {
+      "Sid": "AnnounceDevice",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::123456789012:role/signer"
+      },
+      "Action": "kms:GenerateDataKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:purpose": "cloudsign-device-fingerprint"
+        },
+        "Null": {
+          "kms:EncryptionContext:public_key_hash": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "kms:EncryptionContextKeys": [
+            "purpose",
+            "public_key_hash"
+          ]
+        }
+      }
+    }
+  ]
+}
