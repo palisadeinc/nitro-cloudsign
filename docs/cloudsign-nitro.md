@@ -291,6 +291,8 @@ Error: expected SourceRepositoryDigest …
 Error: verifying with issuer …
 ```
 
+### What the checks prove and what to do next
+
 The attestations bind the files to the repository, hosted workflow, tag
 and commit. Every certificate URL must identify the run Palisade supplied,
 allowing multiple attempts. The attested checksums bind filenames to bytes.
