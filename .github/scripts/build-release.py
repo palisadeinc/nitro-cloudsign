@@ -35,14 +35,30 @@ def bundle(path, identity):
             archive.addfile(info, io.BytesIO(data))
 
 
+def release_toolchain(module):
+    directives = dict(re.findall(r"(?m)^[ \t]*(go|toolchain)[ \t]+(\S+)", module))
+    if "toolchain" in directives:
+        compiler = directives["toolchain"]
+    else:
+        version = directives["go"]
+        if version.count(".") == 1:
+            version += ".0"
+        compiler = "go" + version
+    if not re.fullmatch(r"go[0-9]+\.[0-9]+\.[0-9]+", compiler):
+        sys.exit("Expected a released Go toolchain in go.mod")
+    return compiler
+
+
 def build(version, commit, dest):
     if not re.fullmatch(r"v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?", version):
         sys.exit("Expected v2.MINOR.PATCH with an optional prerelease suffix")
     if not re.fullmatch("[0-9a-f]{40}", commit):
         sys.exit("Expected a full commit SHA")
 
-    go_version = next(line.split()[1] for line in Path("go.mod").read_text().splitlines()
-                      if line.startswith("go "))
+    compiler = release_toolchain(Path("go.mod").read_text())
+    env = dict(os.environ, CGO_ENABLED="0", GOENV="off", GOWORK="off",
+               GOTOOLCHAIN=compiler, GOFLAGS="", GOAMD64="v1", GOARM64="v8.0",
+               GOEXPERIMENT="", GOFIPS140="off")
     dest.mkdir()
     prefix = f"cloudsignctl-{version}"
     for system in ("darwin", "linux"):
@@ -53,11 +69,11 @@ def build(version, commit, dest):
                 "go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
                 f"-ldflags=-X main.version={version} -X main.commit={commit}",
                 "-o", binary, "./cmd/cloudsignctl",
-            ], check=True, env=dict(
-                os.environ, GOOS=system, GOARCH=arch, CGO_ENABLED="0",
-                GOENV="off", GOWORK="off", GOTOOLCHAIN=f"go{go_version}", GOFLAGS="",
-                GOAMD64="v1", GOARM64="v8.0",
-            ))
+            ], check=True, env=dict(env, GOOS=system, GOARCH=arch))
+            recorded = subprocess.check_output(["go", "version", binary], env=env, text=True).strip()
+            print(recorded, flush=True)
+            if recorded != f"{binary}: {compiler}":
+                sys.exit(f"Expected {binary} to be built with {compiler}")
     bundle(dest / f"{prefix}-files.tar", f"cloudsignctl {version} {commit}\n")
 
     lines = []
@@ -68,5 +84,7 @@ def build(version, commit, dest):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        sys.exit(f"Usage: {sys.argv[0]} TAG COMMIT OUTPUT_DIRECTORY")
     tag, sha, directory = sys.argv[1:]
     build(tag, sha, Path(directory))
