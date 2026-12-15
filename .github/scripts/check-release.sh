@@ -11,12 +11,11 @@ if [[ $(git rev-parse 'refs/release/candidate^{commit}') != "$GITHUB_SHA" ]] ||
   exit 1
 fi
 
-# This public endpoint can be read without an administration token.
-environment=$(curl -fsS --max-time 30 \
-  "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/cloudsignctl-release")
-id=$(jq -er 'select(any(.protection_rules[]?;
-    .type == "required_reviewers" and (.reviewers | length) > 0)) | .id' <<< "$environment") || {
-  echo "Configure required reviewers on cloudsignctl-release before releasing." >&2
+environment=$(gh api "repos/$GITHUB_REPOSITORY/environments/cloudsignctl-release")
+id=$(jq -er 'select(.can_admins_bypass == false and any(.protection_rules[]?;
+    .type == "required_reviewers" and .prevent_self_review == true and
+    (.reviewers | length) > 0)) | .id' <<< "$environment") || {
+  echo "Require reviewers, prevent self-review and disable admin bypass on cloudsignctl-release." >&2
   exit 1
 }
 

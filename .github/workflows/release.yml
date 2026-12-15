@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -22,21 +23,38 @@ jobs:
           persist-credentials: false
       - name: Check the tag, main history and required reviewers
         if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/check-release.sh
+      - name: Test release protections offline
+        run: bash .github/scripts/test-check-release.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: false
-      - name: Rebuild with separate caches and compare every byte
+      - name: Run tests and scan for reachable vulnerabilities
+        run: |
+          go version
+          go test ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: Rebuild in separate trees and compare every byte
+        shell: bash
         env:
           VERSION: ${{ github.event_name == 'pull_request' && 'v2.0.0-dryrun' || github.ref_name }}
         run: |
-          for out in first second; do
-            GOCACHE="$RUNNER_TEMP/cache-$out" python3 .github/scripts/build-release.py "$VERSION" "$GITHUB_SHA" "$out"
-          done
-          diff -qr first second
+          copy="$RUNNER_TEMP/source"
+          mkdir "$copy"
+          git archive "$GITHUB_SHA" | tar -x -C "$copy"
+          GOCACHE="$RUNNER_TEMP/cache-first" \
+            python3 .github/scripts/build-release.py "$VERSION" "$GITHUB_SHA" first
+          (
+            cd "$copy"
+            GOCACHE="$RUNNER_TEMP/cache-second" GOMODCACHE="$RUNNER_TEMP/modules-second" \
+              python3 .github/scripts/build-release.py "$VERSION" "$GITHUB_SHA" second
+          )
+          diff -qr first "$copy/second"
+          bash .github/scripts/check-manifest.sh first "$VERSION"
           cd first
-          test "$(wc -l < SHA256SUMS)" -eq 5
           sha256sum --check --strict SHA256SUMS
           mkdir "$RUNNER_TEMP/bundle"
           tar -xf "cloudsignctl-$VERSION-files.tar" -C "$RUNNER_TEMP/bundle"
@@ -72,18 +90,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
-          merge-multiple: true
           path: dist
       - name: Confirm approval, recheck the tag and verify the download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash .github/scripts/check-release.sh --approved
-          cd dist
-          files=(*)
-          test "${#files[@]}" -eq 6
-          sha256sum "cloudsignctl-$GITHUB_REF_NAME-"{darwin-amd64,darwin-arm64,files.tar,linux-amd64,linux-arm64} |
-            cmp - SHA256SUMS
+          bash .github/scripts/check-manifest.sh dist "$GITHUB_REF_NAME"
       - name: Attest all four binaries, the files bundle and SHA256SUMS
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
