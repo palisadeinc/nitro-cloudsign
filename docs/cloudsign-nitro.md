@@ -63,8 +63,9 @@ every workspace reads the same `terraform.tfvars`.
 
 On your workstation, use Bash or zsh, GitHub CLI 2.103.3 or later, `tar`
 and either `sha256sum` or `shasum`. Older GitHub CLI versions may lack
-`--source-digest`. Check your system clock and authenticate to GitHub
-before starting.
+`--source-digest`. Authenticate to GitHub before starting. Make sure your
+workstation clock is correct. The install block uses it to check whether
+the newest verified timestamp is more than 90 days old.
 
 **Get the approved v2 tag, full 40-character commit and numeric workflow
 run ID from Palisade through a channel separate from the GitHub release
@@ -111,7 +112,7 @@ HOST_ARCH=amd64
     amd64|arm64) ;;
     *) echo "Set HOST_ARCH to amd64 or arm64" >&2; exit 1 ;;
   esac
-  if [[ ! $TAG =~ ^v2\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ||
+  if [[ ! $TAG =~ ^v2[.][0-9]+[.][0-9]+(-[A-Za-z0-9.-]+)?$ ||
         ! $COMMIT =~ ^[0-9a-f]{40}$ || ! $RUN_ID =~ ^[0-9]+$ ]]; then
     echo "Set the approved v2 tag, full commit and numeric run ID" >&2
     exit 1
@@ -218,35 +219,68 @@ this line with your exact values.
 Verified cloudsignctl <tag> <commit>
 ```
 
-**Stop on any error or missing pass line.** Report either of these
-messages to Palisade immediately. Do not retry the installation.
+GitHub can remove runs 90 days after creation. Approval can take time,
+so the files can be younger than the run. An HTTP 404 from the approval
+query cannot tell you why the run disappeared. Only that response allows
+installation to continue without a live approval record, and only when
+the newest verified timestamp across all downloads is more than 90 days
+old. These timestamps come from a transparency log or timestamp authority.
+In that case expect this warning before the pass line.
+
+```text
+Run <run ID> is no longer available on GitHub. Relying on Palisade's confirmation of its approval.
+```
+
+**Stop on any error or missing pass line.** Compare `TAG`, `COMMIT` and
+`RUN_ID` character by character with the values Palisade supplied. If any
+differ, correct them and run the install block again.
+
+It is safe to rerun the block. Each attempt verifies the downloads again,
+creates the signer directory only after verification and removes the
+temporary directory on exit. The block refuses an existing signer
+directory. Never delete or overwrite one, even after a failed move.
+
+**If all three values match, report every stop to Palisade immediately
+unless it is one of the routine problems below.** Report it even if a
+later attempt succeeds. If you are unsure, report it.
+
+For these routine problems, fix the cause and rerun the block for a new
+signer. Report the problem if it repeats with matching values.
+
+- A tag, commit or run ID format error, an incorrect `HOST_ARCH` or an
+  unsupported operating system or architecture.
+- An existing signer directory. For a new signer, choose a new name and
+  set the paths again. For an existing signer, set only the original paths.
+- A failed `gh auth status` check, a missing command, an older GitHub CLI,
+  a full disk or a permission error.
+- `Could not check release approval. Stop.` or a connection error such as
+  `error creating Sigstore verifier: no valid Sigstore verifiers could be initialized`.
+
+Report `Commit is outside main`, an unexpected run or missing timestamp,
+`<file> checksum failed`, any `cmp` difference and either approval failure
+below.
 
 ```text
 Missing release approval. Stop and report this to Palisade.
 Run <run ID> is unavailable and its files are at most 90 days old. Stop and report this to Palisade.
 ```
 
-GitHub can remove runs after 90 days, measured from run creation.
-Approval can take time, so the files can be younger than the run.
-If the approval query returns HTTP 404, installation can continue only
-when the newest verified timestamp across all downloads is more than
-90 days old. These timestamps come from a transparency log or timestamp
-authority. In that case expect this warning before the pass line.
-
-```text
-Run <run ID> is no longer available on GitHub. Relying on Palisade's confirmation of its approval.
-```
-
-A 404 cannot tell you why the run disappeared. Other approval query errors
-stop installation. A missing attestation always stops it, even for an old
-release. It can look like this.
+A missing attestation always stops installation, even for an old release.
+Report either of these errors, including the HTTP 404 from the
+attestation query.
 
 ```text
 Error: HTTP 404: Not Found (https://api.github.com/repos/palisadeinc/nitro-cloudsign/attestations/sha256:…)
+Error: no attestations found
 ```
 
-Never overwrite an existing signer directory, including one used for
-config by an earlier installation.
+Report attestation policy failures such as the following.
+
+```text
+Error: expected SourceRepositoryRef …
+Error: expected SourceRepositoryDigest …
+Error: verifying with issuer …
+```
 
 The attestations bind the files to the repository, hosted workflow, tag
 and commit. Every certificate URL must identify the run Palisade supplied,
