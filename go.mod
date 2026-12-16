@@ -2,6 +2,8 @@ module github.com/palisadeinc/nitro-cloudsign/v2
 
 go 1.26.11
 
+toolchain go1.26.12
+
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.26

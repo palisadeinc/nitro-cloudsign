@@ -5,13 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/palisadeinc/nitro-cloudsign/v2/internal/keypolicy"
 )
 
+// Release builds set both values with the Go linker's -X flag.
+var (
+	version = "dev"
+	commit  = "unknown"
+)
+
 func dispatch(ctx context.Context, args []string, input io.Reader, output, status io.Writer, lookup deviceLookup) error {
 	switch {
+	case len(args) == 1 && args[0] == "version":
+		_, err := fmt.Fprintf(output, "cloudsignctl %s %s\n", version, commit)
+		return err
 	case len(args) > 0 && args[0] == "seal":
 		return sealCommand(ctx, args, input, output, status, adminWrapper)
 	case len(args) == 2 && args[0] == "policy" && args[1] == "render":
@@ -23,7 +33,7 @@ func dispatch(ctx context.Context, args []string, input io.Reader, output, statu
 	case len(args) > 0 && args[0] == "preflight":
 		return hostPreflight(ctx, args[1:], output)
 	default:
-		return errors.New("usage: cloudsignctl seal | preflight | policy render | policy check | device verify")
+		return errors.New("usage: cloudsignctl seal | preflight | policy render | policy check | device verify | version")
 	}
 }
 

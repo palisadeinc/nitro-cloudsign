@@ -42,49 +42,284 @@ database, management interfaces and health port private.
 | KMS over HTTPS | 443 | `kms.<region>.amazonaws.com` in the key's region |
 | EC2 over HTTPS | 443 | `ec2.<region>.amazonaws.com` in the host's region for preflight |
 
-**Start with a fresh `git clone` of this repository for each signer.**
-Run every Terraform command for that signer, including later re-applies,
-from its own clone. Changing `name` in an existing deployment replaces
+## Download and verify cloudsignctl
+
+**Unpack a fresh bundle in a new directory for each signer.** Run every
+Terraform command for that signer, including later re-applies, from its
+own unpacked directory. Changing `name` in an existing deployment replaces
 the role and updates the existing key policy and host for the new role.
 A successful policy check against the new settings cannot show that
 they have taken over the first signer's key and host.
 
-By default, the clone holds the only Terraform state for this signer.
-Back up `examples/terraform/terraform.tfstate` and `terraform.tfvars`
-securely, or configure a remote backend with a separate state path
+By default, this directory holds the only Terraform state for this signer.
+Back up `$FILES/examples/terraform/terraform.tfstate` and
+`$FILES/examples/terraform/terraform.tfvars` securely, or configure
+a remote backend with a separate state path
 (the backend's `key` setting) for each signer and back up the settings.
-Never delete the clone or run `git clean` in it. Git ignores both files,
-so `git clean -fdx` removes them without asking.
-Do not copy a checkout or its `examples/terraform` directory to
-start another signer. A copy carries the state with it. Do not use Terraform
-workspaces here because every workspace reads the same `terraform.tfvars`.
+Never delete or overwrite the directory. Never copy a directory holding
+state, including `examples/terraform`, to start another signer. A copy
+carries the state with it. Do not use Terraform workspaces here because
+every workspace reads the same `terraform.tfvars`.
 
-From the root of this signer's clone on your workstation, build the local
-command and a host copy. Substitute `arm64` for `amd64` for a Graviton host.
-Keep this shell open for the workstation steps. Choose a fresh directory
-outside the clone for each signer's config. Replace `signer` in the path
-below with its unique name.
+On your workstation, use Bash or zsh, GitHub CLI 2.103.3 or later, `tar`
+and either `sha256sum` or `shasum`. Older GitHub CLI versions may lack
+`--source-digest`. Authenticate to GitHub before starting. Make sure your
+workstation clock is correct. The install block uses it to check whether
+the newest verified timestamp is more than 90 days old.
+
+**Get the approved v2 tag, full 40-character commit and numeric workflow
+run ID from Palisade through a channel separate from the GitHub release
+page.** Palisade must check that the run for that tag and commit received
+approval for `cloudsignctl-release` before sending these values. Stop if
+you cannot obtain all three independently of the release notes. The CLI
+release and the signed enclave image have separate verification steps.
+
+### Set the signer paths
+
+Replace `signer` with a unique name. Keep this shell open. To restore the
+paths for an existing installation, run only this block with its original
+name. Keep the config directory outside the unpacked files.
 
 ```sh
-CGO_ENABLED=0 go build -o cloudsignctl ./cmd/cloudsignctl
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o cloudsignctl-linux ./cmd/cloudsignctl
-REPO="$PWD"
-CTL="$REPO/cloudsignctl"
 umask 077
-SIGNER_DIR="$HOME/cloudsign/signer"
-mkdir -p "$SIGNER_DIR"
+SIGNER_HOME="$HOME/cloudsign/signer"
+FILES="$SIGNER_HOME/files"
+SIGNER_DIR="$SIGNER_HOME/config"
+CTL="$FILES/cloudsignctl"
 ```
+
+### Install for a new signer
+
+Set `HOST_ARCH=arm64` for a Graviton host or `amd64` for x86-64.
+Verification runs in a temporary directory. Only verified files move
+into the new signer directory.
+
+```sh
+TAG='<approved v2 tag>'
+COMMIT='<approved commit>'
+RUN_ID='<approved run ID>'
+HOST_ARCH=amd64
+
+(
+  set -euo pipefail
+  export GH_HOST=github.com
+  project=palisadeinc/nitro-cloudsign
+  if [[ -e "$SIGNER_HOME" || -L "$SIGNER_HOME" ]]; then
+    echo "$SIGNER_HOME already exists. For an existing signer set only the paths above. For a new signer choose a new name." >&2
+    exit 1
+  fi
+  case "$HOST_ARCH" in
+    amd64|arm64) ;;
+    *) echo "Set HOST_ARCH to amd64 or arm64" >&2; exit 1 ;;
+  esac
+  if [[ ! $TAG =~ ^v2[.][0-9]+[.][0-9]+(-[A-Za-z0-9.-]+)?$ ||
+        ! $COMMIT =~ ^[0-9a-f]{40}$ || ! $RUN_ID =~ ^[0-9]+$ ]]; then
+    echo "Set the approved v2 tag, full commit and numeric run ID" >&2
+    exit 1
+  fi
+  gh auth status --hostname github.com
+  case "$(uname -s)" in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    *) echo "Unsupported operating system" >&2; exit 1 ;;
+  esac
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) echo "Unsupported architecture" >&2; exit 1 ;;
+  esac
+  workstation="cloudsignctl-$TAG-$os-$arch"
+  host="cloudsignctl-$TAG-linux-$HOST_ARCH"
+  bundle="cloudsignctl-$TAG-files.tar"
+
+  compare_status=$(gh api "repos/$project/compare/$COMMIT...main" --jq .status)
+  case "$compare_status" in
+    ahead|identical) ;;
+    *) echo "Commit is outside main" >&2; exit 1 ;;
+  esac
+
+  mkdir -p "$HOME/cloudsign"
+  stage=$(mktemp -d "$HOME/cloudsign/.download.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  trap 'exit 130' INT TERM HUP
+  mkdir "$stage/files" "$stage/config"
+  cd "$stage/files"
+  gh release download "$TAG" --repo "$project" \
+    -p SHA256SUMS -p "$workstation" -p "$host" -p "$bundle"
+
+  run_pattern="^https://github[.]com/$project/actions/runs/$RUN_ID(/attempts/[0-9]+)?$"
+  newest=0
+  for file in SHA256SUMS "$workstation" "$host" "$bundle"; do
+    records=$(gh attestation verify "$file" --repo "$project" \
+      --signer-workflow "$project/.github/workflows/release.yml" \
+      --source-ref "refs/tags/$TAG" --source-digest "$COMMIT" \
+      --deny-self-hosted-runners --format json \
+      --jq '.[].verificationResult |
+        [.signature.certificate.runInvocationURI,
+         ([.verifiedTimestamps[].timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601] | max)] |
+        @tsv')
+    while IFS=$'\t' read -r uri timestamp; do
+      if [[ ! $uri =~ $run_pattern || ! $timestamp =~ ^[0-9]+$ ]]; then
+        echo "Expected run $RUN_ID and a verified timestamp for $file" >&2
+        exit 1
+      fi
+      if (( timestamp > newest )); then newest=$timestamp; fi
+    done <<< "$records"
+
+    if [[ $file != SHA256SUMS ]]; then
+      if command -v sha256sum >/dev/null; then
+        line=$(sha256sum "$file")
+      else
+        line=$(shasum -a 256 "$file")
+      fi
+      grep -Fxq "$line" SHA256SUMS || { echo "$file checksum failed" >&2; exit 1; }
+      echo "$file OK"
+    fi
+  done
+
+  if out=$(gh api --include "repos/$project/actions/runs/$RUN_ID/approvals" \
+      --jq 'any(.[]; .state == "approved" and any(.environments[]; .name == "cloudsignctl-release"))' \
+      2>"$stage/api-error"); then
+    if [[ ${out##*$'\n'} != true ]]; then
+      echo "Missing release approval. Stop and report this to Palisade." >&2
+      exit 1
+    fi
+  else
+    http_line=${out%%$'\n'*}
+    if [[ ! $http_line =~ ^HTTP/[0-9.]+[[:space:]]404([[:space:]]|$) ]]; then
+      cat "$stage/api-error" >&2
+      echo "Could not check release approval. Stop." >&2
+      exit 1
+    fi
+    now=$(date +%s)
+    if (( now - newest <= 90 * 86400 )); then
+      echo "Run $RUN_ID is unavailable and its files are at most 90 days old. Stop and report this to Palisade." >&2
+      exit 1
+    fi
+    echo "Run $RUN_ID is no longer available on GitHub. Relying on Palisade's confirmation of its approval." >&2
+  fi
+
+  tar -xf "$bundle"
+  printf 'cloudsignctl %s %s\n' "$TAG" "$COMMIT" | cmp - VERSION
+  install -m 700 "$workstation" cloudsignctl
+  install -m 700 "$host" cloudsignctl-linux
+  ./cloudsignctl version | cmp - VERSION
+  cd "$HOME/cloudsign"
+  mkdir "$SIGNER_HOME"
+  mv "$stage/files" "$stage/config" "$SIGNER_HOME/"
+  version=$(cat "$FILES/VERSION")
+  echo "Verified $version"
+)
+```
+
+Expect an `OK` for each binary and the bundle. If both machines use the
+same binary, it is checked twice. The only verification pass signal is
+this line with your exact values.
+
+```text
+Verified cloudsignctl <tag> <commit>
+```
+
+GitHub can remove runs 90 days after creation. Approval can take time,
+so the files can be younger than the run. An HTTP 404 from the approval
+query cannot tell you why the run disappeared. Only that response allows
+installation to continue without a live approval record, and only when
+the newest verified timestamp across all downloads is more than 90 days
+old. These timestamps come from a transparency log or timestamp authority.
+In that case expect this warning before the pass line.
+
+```text
+Run <run ID> is no longer available on GitHub. Relying on Palisade's confirmation of its approval.
+```
+
+### If the install block stops
+
+**Stop on any error or missing pass line.** Compare `TAG`, `COMMIT` and
+`RUN_ID` character by character with the values Palisade supplied. If any
+differ, correct them and run the install block again.
+
+It is safe to rerun the block. Each attempt verifies the downloads again,
+creates the signer directory only after verification and removes the
+temporary directory on exit. The block refuses an existing signer
+directory. Never delete or overwrite one, even after a failed move.
+
+**If all three values match, report every stop to Palisade immediately
+unless it is one of the routine problems below.** Report it even if a
+later attempt succeeds. If you are unsure, report it.
+
+For these routine problems, fix the cause. If you are installing a new
+signer, run the block again. Report the problem if it repeats with
+matching values.
+
+- A tag, commit or run ID format error, an incorrect `HOST_ARCH` or an
+  unsupported operating system or architecture.
+- An existing signer directory. For a new signer, choose a new name and
+  set the paths again. For an existing signer, set only the original paths.
+- A failed `gh auth status` check, a missing command, an older GitHub CLI,
+  a full disk or a permission error.
+- `Could not check release approval. Stop.` or a connection error such as
+  `error creating Sigstore verifier: no valid Sigstore verifiers could be initialized`.
+
+Report any of the following to Palisade.
+
+- `Commit is outside main`
+- `Expected run <run ID> and a verified timestamp for <file>`
+- `<file> checksum failed`
+- Any line printed by `cmp`, such as `stdin VERSION differ: …` or
+  `cmp: EOF on …`
+- Either approval failure shown below
+
+```text
+Missing release approval. Stop and report this to Palisade.
+Run <run ID> is unavailable and its files are at most 90 days old. Stop and report this to Palisade.
+```
+
+A missing attestation always stops installation, even for an old release.
+Report either of these errors, including the HTTP 404 from the
+attestation query.
+
+```text
+Error: HTTP 404: Not Found (https://api.github.com/repos/palisadeinc/nitro-cloudsign/attestations/sha256:…)
+Error: no attestations found
+```
+
+Report attestation policy failures such as the following.
+
+```text
+Error: expected SourceRepositoryRef …
+Error: expected SourceRepositoryDigest …
+Error: verifying with issuer …
+```
+
+### What the checks prove and what to do next
+
+The attestations bind the files to the repository, hosted workflow, tag
+and commit. Every certificate URL must identify the run Palisade supplied,
+allowing multiple attempts. The attested checksums bind filenames to bytes.
+The comparison checks the current history of `main`, which is only as
+trustworthy as its protection. When available, the run history must show
+approval for `cloudsignctl-release`. It cannot establish that the approver
+was independent of the tagger or which attempt was approved. These checks
+cannot establish that the source is safe.
+
+Terraform reads `internal/keypolicy/policy.json.tftpl` from the bundle.
+The release embeds that same file in both binaries for `policy render`
+and `policy check`. Keep the directory layout intact and use only its
+`$CTL`. The comparison with `VERSION` rejects a different release even
+if its policy template happens to be identical. You can also
+[rebuild from source and compare the bytes](../README.md#reproduce-a-release).
 
 Use the provisioner's credentials for `seal`, the key administrator's
 for `policy check` and an identity with `cloudtrail:LookupEvents` for
 `device verify`. Rendering a policy works offline. These workstation
 commands disable instance metadata credentials. Giving the host
-`kms:Encrypt` would let it forge an accepted config. Transfer only
-`cloudsignctl-linux` to the host for `preflight`.
+`kms:Encrypt` would let it forge an accepted config. Transfer `$FILES/cloudsignctl-linux`
+to the host for `preflight` over a trusted channel, preserving execute permission.
+Keep Terraform state and config secrets off the host.
 
 ## Create the key, role and instance
 
-Use [the reference Terraform](../examples/terraform) in this signer's clone.
+Use the reference Terraform in `$FILES/examples/terraform`.
 Provide a private subnet, security groups, an architecture-matching AMI,
 an alert email address, and a unique name. Enable CloudTrail read and
 write management events in the key's region and include KMS events.
@@ -108,15 +343,15 @@ database control-plane permissions. For host access, use your own private
 management channel and keep database and KMS permissions out of that
 channel's role permissions.
 
-Save your settings in `examples/terraform/terraform.tfvars`. Replace
+Save your settings in `$FILES/examples/terraform/terraform.tfvars`. Replace
 the sample identifiers, email address and measurement placeholders
-using [variables.tf](../examples/terraform/variables.tf).
+using the bundled `$FILES/examples/terraform/variables.tf`.
 
 ```hcl
 region             = "eu-west-2"
 name               = "signer"
-administrator_arn  = "arn:aws:iam::123456789012:role/administrator"
-provisioner_arn    = "arn:aws:iam::123456789012:role/provisioner"
+administrator_arn  = "arn:aws:iam::<account>:role/administrator"
+provisioner_arn    = "arn:aws:iam::<account>:role/provisioner"
 instance_role_pcr3 = "<role measurement>"
 certificate_pcr8   = ["<approved certificate measurement>"]
 ami_id             = "<host AMI>"
@@ -130,7 +365,7 @@ the partition, account and role name below with your values. The role
 has no path and its name must match `name`.
 
 ```sh
-ROLE_ARN="arn:aws:iam::123456789012:role/signer"
+ROLE_ARN="arn:aws:iam::<account>:role/signer"
 { dd if=/dev/zero bs=48 count=1 2>/dev/null; printf '%s' "$ROLE_ARN"; } |
   openssl dgst -sha384
 ```
@@ -138,8 +373,9 @@ ROLE_ARN="arn:aws:iam::123456789012:role/signer"
 Copy only the 96 hex digits after the equals sign as `instance_role_pcr3`.
 Enter the approved release certificate measurement as the first entry in
 `certificate_pcr8`. The default pins PCR8 and PCR3. To approve each
-individual build, also add this block to `terraform.tfvars` with the
-build's published measurements.
+individual build, also add this block to
+`$FILES/examples/terraform/terraform.tfvars` with the build's published
+measurements.
 
 ```hcl
 strict_measurements = {
@@ -153,8 +389,8 @@ Initialize and validate the example. Review the variables and resources
 before applying it in your account.
 
 ```sh
-terraform -chdir="$REPO/examples/terraform" init
-terraform -chdir="$REPO/examples/terraform" validate
+terraform -chdir="$FILES/examples/terraform" init
+terraform -chdir="$FILES/examples/terraform" validate
 ```
 
 Apply with the key administrator role. Review the plan before confirming.
@@ -164,9 +400,9 @@ and instance ID with the signer. Export the policy inputs again after
 each policy change.
 
 ```sh
-terraform -chdir="$REPO/examples/terraform" apply
-KEY_ARN="$(terraform -chdir="$REPO/examples/terraform" output -raw key_arn)"
-terraform -chdir="$REPO/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
+terraform -chdir="$FILES/examples/terraform" apply
+KEY_ARN="$(terraform -chdir="$FILES/examples/terraform" output -raw key_arn)"
+terraform -chdir="$FILES/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json"
 ```
 
 On the workstation, use the key administrator role for the live check.
@@ -192,17 +428,24 @@ Key policy matches, no grants found, and no KMS allows found in the instance rol
 ### Re-apply a policy change
 
 On the workstation, use the key administrator role. If you reopened
-your shell, restore `REPO` to the absolute path of this signer's original
-clone, `CTL` to `$REPO/cloudsignctl` and `SIGNER_DIR` to its config directory.
+your shell, [set the signer paths](#set-the-signer-paths) again for the
+original directory. Skip the download and installation steps.
 Set `KEY_ARN` from your original provisioning record. Review the plan
 before confirming. A measurement change should update the existing key
 in place. Stop if the plan replaces the key or changes another signer.
 
 ```sh
-terraform -chdir="$REPO/examples/terraform" apply &&
-  terraform -chdir="$REPO/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json" &&
+"$CTL" version | cmp - "$FILES/VERSION" &&
+  terraform -chdir="$FILES/examples/terraform" apply &&
+  terraform -chdir="$FILES/examples/terraform" output -raw policy_inputs > "$SIGNER_DIR/policy-inputs.json" &&
   "$CTL" policy check "$KEY_ARN" < "$SIGNER_DIR/policy-inputs.json"
 ```
+
+If `cmp` reports a difference, the command and bundle disagree on the
+release tag or commit. Stop and do not apply. Mixing files from
+different releases is refused. A procedure for moving an existing
+signer to a later CLI release will follow. Keep its state and settings
+in place until then.
 
 Continue only after the check succeeds.
 
@@ -298,7 +541,7 @@ blobs. Save the edited example as `config.edit.json`.
 ```json
 {
   "version": 1,
-  "keyArn": "arn:aws:kms:eu-west-2:123456789012:key/12345678-1234-1234-1234-123456789012",
+  "keyArn": "arn:aws:kms:eu-west-2:<account>:key/<key-id>",
   "pairing": {
     "deviceId": "your-device-id",
     "clientId": "your-client-id",
@@ -336,7 +579,15 @@ The instance settings must require IMDSv2 tokens and set
 the metadata response hop limit to 2 so tokens can reach the launcher
 across the Docker bridge.
 
-Run preflight as root on the Linux host before starting the launcher.
+On the Linux host, check the transferred binary before preflight.
+
+```sh
+./cloudsignctl-linux version
+```
+
+Require `cloudsignctl <tag> <commit>` with the same approved values
+as on the workstation. Stop on a mismatch. Run preflight as root on
+the Linux host before starting the launcher.
 It uses the instance role for `ec2:DescribeInstances` and `ec2:DescribeInstanceTypes`.
 For example, success prints `c6i.xlarge is ready for one 2-vCPU, 1024-MiB enclave.`
 Resolve any reported fault before starting.
@@ -346,9 +597,9 @@ Resolve any reported fault before starting.
 ```
 
 For a release with the config and health channels, use the
-[signer Compose file](../examples/compose.yaml) or the equivalent Docker
-command below. Place the Compose file and
-[`seccomp-vsock.json`](../launcher/seccomp-vsock.json) together. Both launch
+bundled `$FILES/examples/compose.yaml` or the equivalent Docker command
+below. Transfer that file, `$FILES/launcher/seccomp-vsock.json` and
+`$FILES/launcher/seccomp-LICENSE` to the same directory on the host. Both launch
 methods give the container access to the Nitro and vsock devices and
 sockets, allow AF_VSOCK through seccomp, and allow at least 60 seconds
 for a stop. They expose health only on the host loopback interface.
