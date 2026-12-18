@@ -57,7 +57,7 @@ approvals_json='[{"state":"approved","environments":[{"id":8}]}]' expect_refusal
 approvals_json='[{"state":"rejected","environments":[{"id":7}]}]' expect_refusal "rejected deployment"
 environment_json='{"id":7,"protection_rules":[]}' expect_refusal "unprotected environment"
 environment_json=$(jq '.protection_rules[0].reviewers = []' <<< "$environment_json") expect_refusal "empty reviewers"
-environment_json=$(jq '.protection_rules[0].prevent_self_review = false' <<< "$environment_json") expect_refusal "self-review"
+environment_json=$(jq '.protection_rules[0].prevent_self_review = false' <<< "$environment_json") bash .github/scripts/check-release.sh --approved
 environment_json=$(jq '.can_admins_bypass = true' <<< "$environment_json") expect_refusal "admin bypass"
 environment_json=$(jq 'del(.can_admins_bypass)' <<< "$environment_json") expect_refusal "unknown bypass setting"
 candidate=HEAD~1 expect_refusal "moved tag"

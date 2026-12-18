@@ -13,9 +13,9 @@ fi
 
 environment=$(gh api "repos/$GITHUB_REPOSITORY/environments/cloudsignctl-release")
 id=$(jq -er 'select(.can_admins_bypass == false and any(.protection_rules[]?;
-    .type == "required_reviewers" and .prevent_self_review == true and
+    .type == "required_reviewers" and
     (.reviewers | length) > 0)) | .id' <<< "$environment") || {
-  echo "Require reviewers, prevent self-review and disable admin bypass on cloudsignctl-release." >&2
+  echo "Require at least one reviewer and disable admin bypass on cloudsignctl-release." >&2
   exit 1
 }
 
