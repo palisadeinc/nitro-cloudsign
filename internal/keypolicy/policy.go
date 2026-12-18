@@ -48,8 +48,8 @@ func Render(in Inputs) ([]byte, error) {
 	if !adminRole.MatchString(in.Administrator) || !adminRole.MatchString(in.InstanceRole) || !provisioningPrincipal.MatchString(in.Provisioner) {
 		return nil, errors.New("policy requires IAM role ARNs for administrator and instance role and an IAM role or user ARN for provisioner")
 	}
-	if strings.EqualFold(in.Administrator, in.InstanceRole) || strings.EqualFold(in.Administrator, in.Provisioner) || strings.EqualFold(in.InstanceRole, in.Provisioner) {
-		return nil, errors.New("policy requires three distinct principals")
+	if strings.EqualFold(in.Administrator, in.InstanceRole) || strings.EqualFold(in.InstanceRole, in.Provisioner) {
+		return nil, errors.New("the instance role must differ from both the key administrator and provisioner")
 	}
 	if len(in.Certificates) == 0 {
 		return nil, errors.New("policy requires at least one PCR8 certificate measurement")

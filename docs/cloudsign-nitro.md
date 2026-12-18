@@ -343,6 +343,20 @@ database control-plane permissions. For host access, use your own private
 management channel and keep database and KMS permissions out of that
 channel's role permissions.
 
+If the key administrator also serves as provisioner, the Terraform example
+warns and continues. On every run with this setup, `policy render`,
+`policy check` and `device verify` print this warning on stderr and continue.
+
+```text
+Warning: the key administrator and provisioner are the same principal. Sealing and key administration are not separately attributable or revocable.
+```
+
+This line describes the setup and needs no investigation. Exclude it from
+the warnings you send to the platform administrator. This line alone does
+not delay device approval. Follow the device approval steps below for
+every other warning. Both tools refuse an instance role that matches
+either principal.
+
 Save your settings in `$FILES/examples/terraform/terraform.tfvars`. Replace
 the sample identifiers, email address and measurement placeholders
 using the bundled `$FILES/examples/terraform/variables.tf`.

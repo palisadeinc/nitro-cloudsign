@@ -73,6 +73,27 @@ func TestRenderRequiredStatements(t *testing.T) {
 	}
 }
 
+func TestRenderSharedAdministrator(t *testing.T) {
+	in := example()
+	in.Provisioner = in.Administrator
+	rendered, err := Render(in)
+	require.NoError(t, err)
+	require.True(t, json.Valid(rendered))
+}
+
+func TestRenderRefusesSharedInstanceRole(t *testing.T) {
+	in := example()
+	for _, role := range []string{
+		in.Administrator, strings.Replace(in.Administrator, "administrator", "Administrator", 1),
+		in.Provisioner, strings.Replace(in.Provisioner, "provisioner", "Provisioner", 1),
+	} {
+		in.InstanceRole = role
+		rendered, err := Render(in)
+		require.EqualError(t, err, "the instance role must differ from both the key administrator and provisioner")
+		require.Empty(t, rendered)
+	}
+}
+
 func TestRenderRefusesInvalidInputs(t *testing.T) {
 	for name, mutate := range map[string]func(*Inputs){
 		"empty":        func(in *Inputs) { in.Certificates = nil },
@@ -80,7 +101,6 @@ func TestRenderRefusesInvalidInputs(t *testing.T) {
 		"non-hex":      func(in *Inputs) { in.Certificates[0] = strings.Repeat("z", 96) },
 		"short digest": func(in *Inputs) { in.Certificates[0] = "ab" },
 		"root":         func(in *Inputs) { in.Administrator = "arn:aws:iam::123456789012:root" },
-		"shared role":  func(in *Inputs) { in.InstanceRole = in.Provisioner },
 		"strict empty": func(in *Inputs) { in.Strict = []string{} },
 		"strict extra": func(in *Inputs) { in.Strict = []string{"x", "x", "x", "x"} },
 		"strict zero": func(in *Inputs) {

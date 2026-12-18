@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -48,12 +49,15 @@ type readDenied struct{}
 func (readDenied) ErrorCode() string { return "AccessDeniedException" }
 func (readDenied) Error() string     { return "access denied" }
 
+const sharedPrincipalWarning = "Warning: the key administrator and provisioner are the same principal. Sealing and key administration are not separately attributable or revocable.\n"
+
 func TestPolicyCommands(t *testing.T) {
 	parameters := examplePolicy()
 	input, err := json.Marshal(parameters)
 	require.NoError(t, err)
-	var output bytes.Buffer
-	require.NoError(t, dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, io.Discard, lookupDeviceEvents))
+	var output, status bytes.Buffer
+	require.NoError(t, dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, &status, lookupDeviceEvents))
+	require.Empty(t, status.String())
 	good := recordedKey{policy: output.String(), ramError: &types.NotFoundException{}, metadata: types.KeyMetadata{
 		Arn: aws.String(exampleKey), KeySpec: types.KeySpecSymmetricDefault, KeyUsage: types.KeyUsageTypeEncryptDecrypt, MultiRegion: aws.Bool(false),
 		KeyManager: types.KeyManagerTypeCustomer, KeyState: types.KeyStateEnabled, Origin: types.OriginTypeAwsKms,
@@ -62,7 +66,48 @@ func TestPolicyCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(document), good.policy)
 	emptyRole := func(context.Context, string) error { return nil }
-	require.NoError(t, checkPolicy(t.Context(), exampleKey, parameters, good, emptyRole))
+	require.NoError(t, checkPolicy(t.Context(), exampleKey, parameters, &status, good, emptyRole))
+	require.Empty(t, status.String())
+
+	t.Run("shared administrator and provisioner", func(t *testing.T) {
+		shared := parameters
+		shared.Provisioner = shared.Administrator
+		input, err := json.Marshal(shared)
+		require.NoError(t, err)
+		var output, status bytes.Buffer
+		require.NoError(t, dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, &status, lookupDeviceEvents))
+		require.Equal(t, sharedPrincipalWarning, status.String())
+		combined := good
+		combined.policy = strings.ReplaceAll(good.policy, parameters.Provisioner, shared.Administrator)
+		require.NotEqual(t, good.policy, combined.policy)
+		require.Equal(t, combined.policy, output.String())
+
+		status.Reset()
+		require.NoError(t, checkPolicy(t.Context(), exampleKey, shared, &status, combined, emptyRole))
+		require.Equal(t, sharedPrincipalWarning, status.String())
+		require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, shared, io.Discard, good, emptyRole), "required statement")
+
+		combined.policy = strings.Replace(combined.policy, "kms:Encrypt", "kms:Decrypt", 1)
+		require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, shared, io.Discard, combined, emptyRole), "required statement")
+
+		shared.Provisioner = strings.Replace(shared.Administrator, "administrator", "Administrator", 1)
+		status.Reset()
+		_, err = renderWithWarning(shared, &status)
+		require.NoError(t, err)
+		require.Equal(t, sharedPrincipalWarning, status.String())
+	})
+
+	t.Run("instance role shared by all three", func(t *testing.T) {
+		shared := parameters
+		shared.Administrator, shared.Provisioner = shared.InstanceRole, shared.InstanceRole
+		input, err := json.Marshal(shared)
+		require.NoError(t, err)
+		var output, status bytes.Buffer
+		err = dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, &status, lookupDeviceEvents)
+		require.EqualError(t, err, "the instance role must differ from both the key administrator and provisioner")
+		require.Empty(t, output.String())
+		require.Empty(t, status.String())
+	})
 
 	for name, mutate := range map[string]func(*types.KeyMetadata){
 		"wrong ARN":      func(m *types.KeyMetadata) { m.Arn = aws.String(exampleKey[:len(exampleKey)-1] + "9") },
@@ -79,7 +124,7 @@ func TestPolicyCommands(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bad := good
 			mutate(&bad.metadata)
-			require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, parameters, bad, emptyRole), "expected the named")
+			require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, parameters, io.Discard, bad, emptyRole), "expected the named")
 		})
 	}
 	for _, tc := range []struct {
@@ -96,11 +141,11 @@ func TestPolicyCommands(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := good
 			tc.change(&bad)
-			require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, parameters, bad, emptyRole), tc.reason)
+			require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, parameters, io.Discard, bad, emptyRole), tc.reason)
 		})
 	}
 	roleError := errors.New("instance role grants KMS")
-	require.ErrorIs(t, checkPolicy(t.Context(), exampleKey, parameters, good, func(context.Context, string) error { return roleError }), roleError)
+	require.ErrorIs(t, checkPolicy(t.Context(), exampleKey, parameters, io.Discard, good, func(context.Context, string) error { return roleError }), roleError)
 
 	for name, replacement := range map[string][2]string{
 		"root":             {parameters.Administrator, "arn:aws:iam::123456789012:root"},
@@ -125,7 +170,7 @@ func TestPolicyCommands(t *testing.T) {
 				bad.policy = string(changed)
 			}
 			require.NotEqual(t, good.policy, bad.policy)
-			require.Error(t, checkPolicy(t.Context(), exampleKey, parameters, bad, emptyRole))
+			require.Error(t, checkPolicy(t.Context(), exampleKey, parameters, io.Discard, bad, emptyRole))
 		})
 	}
 }
@@ -140,6 +185,29 @@ func TestIAMRejectsKMSAllows(t *testing.T) {
 		require.Error(t, checkIdentityPolicy(`{"Statement":`+statement+`}`))
 	}
 	require.NoError(t, checkIdentityPolicy(`{"Statement":[{"Effect":"Allow","Action":["ec2:DescribeInstances","ec2:DescribeInstanceTypes"],"Resource":"*"},{"Effect":"Deny","Action":"kms:*","Resource":"*"}]}`))
+}
+
+func TestPolicyCheckWarningStream(t *testing.T) {
+	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_DEFAULT_PROFILE", "")
+	shared := examplePolicy()
+	shared.Provisioner = shared.Administrator
+	input, err := json.Marshal(shared)
+	require.NoError(t, err)
+
+	// Stop at the warning write, before any key lookup, whichever stream is used.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reader, writer := io.Pipe()
+	require.NoError(t, reader.Close())
+	var output, status bytes.Buffer
+	err = dispatch(ctx, []string{"policy", "check", exampleKey}, bytes.NewReader(input),
+		io.MultiWriter(&output, writer), io.MultiWriter(&status, writer), lookupDeviceEvents)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.Empty(t, output.String())
+	require.Equal(t, sharedPrincipalWarning, status.String())
 }
 
 func TestPolicyCheckArguments(t *testing.T) {

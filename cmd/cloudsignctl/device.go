@@ -348,7 +348,7 @@ func runDeviceVerify(ctx context.Context, check deviceCheck, input io.Reader, ou
 	if err := readJSON(input, &check.policy, 32<<10); err != nil {
 		return errors.New("device verify requires policy inputs as JSON on stdin")
 	}
-	if _, err := keypolicy.Render(check.policy); err != nil {
+	if _, err := renderWithWarning(check.policy, status); err != nil {
 		return err
 	}
 	if err := check.location.checkRole(check.policy.InstanceRole); err != nil {

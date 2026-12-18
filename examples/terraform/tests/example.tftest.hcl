@@ -109,3 +109,36 @@ run "reject_zero_certificate" {
   }
   expect_failures = [var.certificate_pcr8]
 }
+
+run "shared_key_administrator" {
+  command = plan
+  variables {
+    provisioner_arn = var.administrator_arn
+  }
+  expect_failures = [check.separate_key_administrator]
+}
+
+run "shared_key_administrator_case_variant" {
+  command = plan
+  variables {
+    administrator_arn = replace(var.administrator_arn, "administrator", "ADMINISTRATOR")
+    provisioner_arn   = replace(var.administrator_arn, "administrator", "Administrator")
+  }
+  expect_failures = [check.separate_key_administrator]
+}
+
+run "reject_instance_as_administrator" {
+  command = plan
+  variables {
+    administrator_arn = run.example.instance_role_arn
+  }
+  expect_failures = [aws_kms_key.signer]
+}
+
+run "reject_instance_as_provisioner" {
+  command = plan
+  variables {
+    provisioner_arn = run.example.instance_role_arn
+  }
+  expect_failures = [aws_kms_key.signer]
+}

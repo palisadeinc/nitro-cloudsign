@@ -26,8 +26,8 @@ func keyReadError(err error, message string) error {
 	return errors.New(message)
 }
 
-func checkPolicy(ctx context.Context, keyARN string, in keypolicy.Inputs, client keyInspector, inspectRole func(context.Context, string) error) error {
-	expected, err := keypolicy.Render(in)
+func checkPolicy(ctx context.Context, keyARN string, in keypolicy.Inputs, status io.Writer, client keyInspector, inspectRole func(context.Context, string) error) error {
+	expected, err := renderWithWarning(in, status)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func checkPolicy(ctx context.Context, keyARN string, in keypolicy.Inputs, client
 	return inspectRole(ctx, in.InstanceRole)
 }
 
-func policyCheckCommand(ctx context.Context, args []string, input io.Reader, output io.Writer) error {
+func policyCheckCommand(ctx context.Context, args []string, input io.Reader, output, status io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("usage: cloudsignctl policy check KEY_ARN < policy-inputs.json")
 	}
@@ -87,7 +87,7 @@ func policyCheckCommand(ctx context.Context, args []string, input io.Reader, out
 	if err != nil {
 		return errors.New("cannot configure administrator AWS credentials")
 	}
-	if err := checkPolicy(ctx, keyARN, in, kms.NewFromConfig(cfg), iamRoleInspector(cfg, location)); err != nil {
+	if err := checkPolicy(ctx, keyARN, in, status, kms.NewFromConfig(cfg), iamRoleInspector(cfg, location)); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintln(output, "Key policy matches, no grants found, and no KMS allows found in the instance role's identity policies.")
