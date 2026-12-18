@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/palisadeinc/nitro-cloudsign/v2/internal/keypolicy"
 )
@@ -25,9 +26,9 @@ func dispatch(ctx context.Context, args []string, input io.Reader, output, statu
 	case len(args) > 0 && args[0] == "seal":
 		return sealCommand(ctx, args, input, output, status, adminWrapper)
 	case len(args) == 2 && args[0] == "policy" && args[1] == "render":
-		return renderPolicy(input, output)
+		return renderPolicy(input, output, status)
 	case len(args) >= 2 && args[0] == "policy" && args[1] == "check":
-		return policyCheckCommand(ctx, args[2:], input, output)
+		return policyCheckCommand(ctx, args[2:], input, output, status)
 	case len(args) >= 2 && args[0] == "device" && args[1] == "verify":
 		return deviceVerifyCommand(ctx, args[2:], input, output, status, lookup)
 	case len(args) > 0 && args[0] == "preflight":
@@ -54,12 +55,20 @@ type sealInputError struct{ message string }
 
 func (err sealInputError) Error() string { return err.message }
 
-func renderPolicy(input io.Reader, output io.Writer) error {
+func renderWithWarning(in keypolicy.Inputs, status io.Writer) ([]byte, error) {
+	document, err := keypolicy.Render(in)
+	if err == nil && strings.EqualFold(in.Administrator, in.Provisioner) {
+		_, err = fmt.Fprintln(status, "Warning: the key administrator and provisioner are the same principal. Sealing and key administration are not separately attributable or revocable.")
+	}
+	return document, err
+}
+
+func renderPolicy(input io.Reader, output, status io.Writer) error {
 	var params keypolicy.Inputs
 	if err := readJSON(input, &params, 32<<10); err != nil {
 		return errors.New("policy render requires policy inputs as JSON on stdin")
 	}
-	document, err := keypolicy.Render(params)
+	document, err := renderWithWarning(params, status)
 	if err != nil {
 		return err
 	}

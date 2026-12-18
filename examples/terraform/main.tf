@@ -70,6 +70,13 @@ resource "aws_iam_instance_profile" "signer" {
   tags = local.tags
 }
 
+check "separate_key_administrator" {
+  assert {
+    condition     = lower(var.administrator_arn) != lower(var.provisioner_arn)
+    error_message = "The key administrator and provisioner are the same principal. Sealing and key administration are not separately attributable or revocable."
+  }
+}
+
 resource "aws_kms_key" "signer" {
   description              = var.key_description
   customer_master_key_spec = "SYMMETRIC_DEFAULT"
@@ -83,12 +90,11 @@ resource "aws_kms_key" "signer" {
   # while the role ARN propagates to KMS. Keep the role reference in the policy.
   lifecycle {
     precondition {
-      condition = length(distinct([
+      condition = !contains([
         lower(var.administrator_arn),
         lower(var.provisioner_arn),
-        lower(aws_iam_role.signer.arn),
-      ])) == 3
-      error_message = "The key administrator, provisioner and instance role must be distinct."
+      ], lower(aws_iam_role.signer.arn))
+      error_message = "The instance role must differ from both the key administrator and the provisioner."
     }
   }
 }

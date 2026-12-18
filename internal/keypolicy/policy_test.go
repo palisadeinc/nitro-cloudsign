@@ -81,6 +81,8 @@ func TestRenderRefusesInvalidInputs(t *testing.T) {
 		"short digest": func(in *Inputs) { in.Certificates[0] = "ab" },
 		"root":         func(in *Inputs) { in.Administrator = "arn:aws:iam::123456789012:root" },
 		"shared role":  func(in *Inputs) { in.InstanceRole = in.Provisioner },
+		"shared admin": func(in *Inputs) { in.InstanceRole = in.Administrator },
+		"role case":    func(in *Inputs) { in.InstanceRole = strings.Replace(in.Provisioner, "provisioner", "Provisioner", 1) },
 		"strict empty": func(in *Inputs) { in.Strict = []string{} },
 		"strict extra": func(in *Inputs) { in.Strict = []string{"x", "x", "x", "x"} },
 		"strict zero": func(in *Inputs) {

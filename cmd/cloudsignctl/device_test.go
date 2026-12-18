@@ -205,6 +205,22 @@ func TestDeviceVerifyDispatchStreams(t *testing.T) {
 	require.Equal(t, "Warning: denied non-probe call PutKeyPolicy (event "+denied.ID+" at 2026-01-01T00:00:02Z). Re-run policy check before approving.\n"+
 		"Verified CloudTrail event "+events[0].ID+" at 2026-01-01T00:00:02Z. Found 4 denied probe calls for the role session in the boot window.\n"+
 		"CloudTrail cannot show the order of calls recorded in the same second.\n", stderr.String())
+
+	shared := examplePolicy()
+	shared.Provisioner = shared.Administrator
+	input, err = json.Marshal(shared)
+	require.NoError(t, err)
+	var sharedOut, sharedStatus bytes.Buffer
+	require.NoError(t, dispatch(t.Context(), args, bytes.NewReader(input), &sharedOut, &sharedStatus, lookup))
+	require.Equal(t, stdout.String(), sharedOut.String())
+	require.Equal(t, sharedPrincipalWarning+stderr.String(), sharedStatus.String())
+
+	events[0].Details.Recipient.PCR8 = ""
+	sharedOut.Reset()
+	err = dispatch(t.Context(), args, bytes.NewReader(input), &sharedOut, io.Discard, lookup)
+	require.ErrorContains(t, err, "PCR8")
+	require.ErrorContains(t, err, "Do not approve the device")
+	require.Empty(t, sharedOut.String())
 }
 
 func TestDeviceVerifyArguments(t *testing.T) {
