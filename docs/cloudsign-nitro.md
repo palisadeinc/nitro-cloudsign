@@ -334,7 +334,7 @@ the mailbox owner can unsubscribe. For independent monitoring, put the
 rule and topic under a separate security role or account and restrict
 the administrator's access to those resources.
 
-We recommend three distinct identities. The key administrator manages the key
+Use three distinct identities. The key administrator manages the key
 and its policy and is the identity you use to apply Terraform. Give that
 role the account permissions needed to create the example resources. The
 provisioner seals configs and has only the config encryption permission on
@@ -344,9 +344,18 @@ management channel and keep database and KMS permissions out of that
 channel's role permissions.
 
 If the key administrator also serves as provisioner, the Terraform example
-and `cloudsignctl` warn and continue. Sealing and key administration are
-then no longer separately attributable or revocable. Both tools refuse an
-instance role that matches either principal.
+warns and continues. On every run with this setup, `policy render`,
+`policy check` and `device verify` print this warning on stderr and continue.
+
+```text
+Warning: the key administrator and provisioner are the same principal. Sealing and key administration are not separately attributable or revocable.
+```
+
+This line describes the setup and needs no investigation. Exclude it from
+the warnings you send to the platform administrator. This line alone does
+not delay device approval. Follow the device approval steps below for
+every other warning. Both tools refuse an instance role that matches
+either principal.
 
 Save your settings in `$FILES/examples/terraform/terraform.tfvars`. Replace
 the sample identifiers, email address and measurement placeholders

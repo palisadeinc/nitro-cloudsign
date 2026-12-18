@@ -94,7 +94,7 @@ resource "aws_kms_key" "signer" {
         lower(var.administrator_arn),
         lower(var.provisioner_arn),
       ], lower(aws_iam_role.signer.arn))
-      error_message = "The instance role must differ from both the key administrator and the provisioner."
+      error_message = "The instance role must differ from both the key administrator and provisioner."
     }
   }
 }

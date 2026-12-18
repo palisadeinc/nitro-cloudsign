@@ -118,6 +118,15 @@ run "shared_key_administrator" {
   expect_failures = [check.separate_key_administrator]
 }
 
+run "shared_key_administrator_case_variant" {
+  command = plan
+  variables {
+    administrator_arn = replace(var.administrator_arn, "administrator", "ADMINISTRATOR")
+    provisioner_arn   = replace(var.administrator_arn, "administrator", "Administrator")
+  }
+  expect_failures = [check.separate_key_administrator]
+}
+
 run "reject_instance_as_administrator" {
   command = plan
   variables {

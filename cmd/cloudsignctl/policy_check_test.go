@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -78,13 +79,34 @@ func TestPolicyCommands(t *testing.T) {
 		require.Equal(t, sharedPrincipalWarning, status.String())
 		combined := good
 		combined.policy = strings.ReplaceAll(good.policy, parameters.Provisioner, shared.Administrator)
+		require.NotEqual(t, good.policy, combined.policy)
 		require.Equal(t, combined.policy, output.String())
 
 		status.Reset()
 		require.NoError(t, checkPolicy(t.Context(), exampleKey, shared, &status, combined, emptyRole))
 		require.Equal(t, sharedPrincipalWarning, status.String())
+		require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, shared, io.Discard, good, emptyRole), "required statement")
+
 		combined.policy = strings.Replace(combined.policy, "kms:Encrypt", "kms:Decrypt", 1)
 		require.ErrorContains(t, checkPolicy(t.Context(), exampleKey, shared, io.Discard, combined, emptyRole), "required statement")
+
+		shared.Provisioner = strings.Replace(shared.Administrator, "administrator", "Administrator", 1)
+		status.Reset()
+		_, err = renderWithWarning(shared, &status)
+		require.NoError(t, err)
+		require.Equal(t, sharedPrincipalWarning, status.String())
+	})
+
+	t.Run("instance role shared by all three", func(t *testing.T) {
+		shared := parameters
+		shared.Administrator, shared.Provisioner = shared.InstanceRole, shared.InstanceRole
+		input, err := json.Marshal(shared)
+		require.NoError(t, err)
+		var output, status bytes.Buffer
+		err = dispatch(t.Context(), []string{"policy", "render"}, bytes.NewReader(input), &output, &status, lookupDeviceEvents)
+		require.EqualError(t, err, "the instance role must differ from both the key administrator and provisioner")
+		require.Empty(t, output.String())
+		require.Empty(t, status.String())
 	})
 
 	for name, mutate := range map[string]func(*types.KeyMetadata){
@@ -163,6 +185,29 @@ func TestIAMRejectsKMSAllows(t *testing.T) {
 		require.Error(t, checkIdentityPolicy(`{"Statement":`+statement+`}`))
 	}
 	require.NoError(t, checkIdentityPolicy(`{"Statement":[{"Effect":"Allow","Action":["ec2:DescribeInstances","ec2:DescribeInstanceTypes"],"Resource":"*"},{"Effect":"Deny","Action":"kms:*","Resource":"*"}]}`))
+}
+
+func TestPolicyCheckWarningStream(t *testing.T) {
+	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_DEFAULT_PROFILE", "")
+	shared := examplePolicy()
+	shared.Provisioner = shared.Administrator
+	input, err := json.Marshal(shared)
+	require.NoError(t, err)
+
+	// Stop at the warning write, before any key lookup, whichever stream is used.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	reader, writer := io.Pipe()
+	require.NoError(t, reader.Close())
+	var output, status bytes.Buffer
+	err = dispatch(ctx, []string{"policy", "check", exampleKey}, bytes.NewReader(input),
+		io.MultiWriter(&output, writer), io.MultiWriter(&status, writer), lookupDeviceEvents)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.Empty(t, output.String())
+	require.Equal(t, sharedPrincipalWarning, status.String())
 }
 
 func TestPolicyCheckArguments(t *testing.T) {
